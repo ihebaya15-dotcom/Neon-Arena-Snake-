@@ -13,7 +13,7 @@
     <string name="hud_kill_banner">تم إقصاء %1$s (+%2$d)</string>
     <string name="hud_spawn_shield">درع البداية</string>
     <string name="hud_minimap_cd">خريطة الساحة المصغرة</string>
-    <string name="joystick_hint">المس واسحب للتوجيه</string>
+    <string name="joystick_hint">اسحب للتوجيه • ضع إصبعاً آخر في أي مكان للتسريع</string>
     <string name="boost_label">تسريع</string>
     <string name="boost_active_label">نشط</string>
     <string name="boost_min_length_warning">الطول عند الحد الأدنى</string>

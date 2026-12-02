@@ -775,4 +775,41 @@ class ArenaEngineTest {
         assertEquals(TrailStyle.CLASSIC_GLOW, player.trailStyle)
         assertEquals(EyeStyle.CYBER_ROUND, player.eyeStyle)
     }
+
+    @Test
+    fun pressAndHoldBoost_continuesWhenJoystickReleasedAndStopsOnFingerUp() {
+        val viewModel = GameViewModel(persistenceManager = null)
+        viewModel.startGame(BotDifficulty.EASY)
+
+        val player = viewModel.engine.playerSnake!!
+        val initialAngle = player.angleRadians
+
+        // 1. Steer East with joystick finger
+        viewModel.onJoystickVectorChanged(1f, 0f)
+        repeat(8) { viewModel.stepSimulation(0.03f) }
+        val steeredAngle = player.angleRadians
+
+        // 2. Place second finger anywhere -> boost activates immediately
+        viewModel.onSecondFingerBoostHeldChanged(true)
+        assertTrue(viewModel.uiState.value.hudSnapshot.isBoostActive)
+        assertTrue(player.isBoosting)
+
+        // 3. Release joystick finger (0, 0) while second finger stays pressed -> boost continues & heading holds
+        viewModel.onJoystickVectorChanged(0f, 0f)
+        repeat(5) { viewModel.stepSimulation(0.03f) }
+        assertTrue("Boost must remain active while second finger is still pressed", player.isBoosting)
+        assertTrue(viewModel.uiState.value.hudSnapshot.isBoostActive)
+        assertEquals(steeredAngle, player.angleRadians, 0.0001f)
+        assertTrue(steeredAngle != initialAngle)
+
+        // 4. Also hold visual indicator, then release second finger -> boost still held via indicator
+        viewModel.onIndicatorBoostHeldChanged(true)
+        viewModel.onSecondFingerBoostHeldChanged(false)
+        assertTrue(viewModel.uiState.value.hudSnapshot.isBoostActive)
+
+        // 5. Release indicator -> boost stops cleanly
+        viewModel.onIndicatorBoostHeldChanged(false)
+        assertFalse(viewModel.uiState.value.hudSnapshot.isBoostActive)
+        assertFalse(player.isBoosting)
+    }
 }

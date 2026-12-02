@@ -16,7 +16,6 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
@@ -37,7 +36,6 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.withFrameNanos
-import androidx.compose.ui.AbsoluteAlignment
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -52,7 +50,6 @@ import com.example.game.model.DeathReason
 import com.example.game.model.GamePhase
 import com.example.game.model.GameResult
 import com.example.ui.components.ArenaCanvas
-import com.example.ui.components.BoostToggleButton
 import com.example.ui.components.GameHud
 import com.example.ui.components.VirtualJoystick
 import com.example.ui.theme.DangerCrimson
@@ -103,10 +100,14 @@ fun GameScreen(
         )
 
         if (uiState.phase == GamePhase.Playing) {
-            // Full-screen Virtual Joystick touch surface
+            // Full-screen Multi-Touch Virtual Joystick + Second-Thumb Floating Boost icon
             VirtualJoystick(
                 accentColor = accentColor,
+                isBoostActive = uiState.hudSnapshot.isBoostActive,
+                canBoost = uiState.hudSnapshot.canBoost,
+                showMinLengthWarning = uiState.hudSnapshot.boostBlockedByMinLength,
                 onVectorChanged = viewModel::onJoystickVectorChanged,
+                onSecondFingerBoostChanged = viewModel::onSecondFingerBoostHeldChanged,
             )
 
             // Top HUD (Score, Length, Mini-map, Exit)
@@ -115,19 +116,6 @@ fun GameScreen(
                 accentColor = accentColor,
                 onBackToLobby = viewModel::returnToLobby,
                 modifier = Modifier.align(Alignment.TopCenter),
-            )
-
-            // Ergonomic thumb Boost Toggle button in bottom-left safe area
-            BoostToggleButton(
-                isBoostActive = uiState.hudSnapshot.isBoostActive,
-                canBoost = uiState.hudSnapshot.canBoost,
-                showMinLengthWarning = uiState.hudSnapshot.boostBlockedByMinLength,
-                accentColor = accentColor,
-                onToggleBoost = viewModel::onToggleBoost,
-                modifier = Modifier
-                    .align(AbsoluteAlignment.BottomLeft)
-                    .navigationBarsPadding()
-                    .padding(horizontal = 22.dp, vertical = 28.dp),
             )
         }
 
@@ -366,17 +354,6 @@ private fun GameScreenPlayingPreview() {
                 accentColor = NeonCyan,
                 onBackToLobby = {},
                 modifier = Modifier.align(Alignment.TopCenter),
-            )
-            BoostToggleButton(
-                isBoostActive = false,
-                canBoost = true,
-                showMinLengthWarning = false,
-                accentColor = NeonCyan,
-                onToggleBoost = {},
-                modifier = Modifier
-                    .align(AbsoluteAlignment.BottomLeft)
-                    .navigationBarsPadding()
-                    .padding(horizontal = 22.dp, vertical = 28.dp),
             )
         }
     }

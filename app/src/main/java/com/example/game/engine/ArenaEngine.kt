@@ -322,21 +322,28 @@ class ArenaEngine(
         return EngineStepOutcome.Running
     }
 
-    fun togglePlayerBoost(): Boolean {
+    fun setPlayerBoostHeld(held: Boolean): Boolean {
         val player = playerSnake ?: return false
-        val currentlyOn = playerController.isBoostEnabled()
-        if (!currentlyOn) {
+        if (held) {
             if (player.targetLength <= ArenaConfig.MIN_BOOST_SEGMENT_COUNT + 0.25f) {
                 boostBlockedWarningTimerSec = 1.1f
                 playerController.setBoostEnabled(false)
+                player.isBoosting = false
                 return false
             }
             playerController.setBoostEnabled(true)
+            player.isBoosting = true
             return true
         } else {
             playerController.setBoostEnabled(false)
+            player.isBoosting = false
             return false
         }
+    }
+
+    fun togglePlayerBoost(): Boolean {
+        val currentlyOn = playerController.isBoostEnabled()
+        return setPlayerBoostHeld(!currentlyOn)
     }
 
     fun buildHudSnapshot(forceRefreshFoodBlips: Boolean = false): ArenaHudSnapshot {

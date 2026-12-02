@@ -64,6 +64,8 @@ class GameViewModel(
 
     private var hudRefreshCounter = 0
     private var lastHudScore = 0
+    private var isSecondFingerBoostHeld = false
+    private var isIndicatorBoostHeld = false
 
     init {
         if (persistenceManager != null) {
@@ -282,6 +284,8 @@ class GameViewModel(
         )
         hudRefreshCounter = 0
         lastHudScore = 0
+        isSecondFingerBoostHeld = false
+        isIndicatorBoostHeld = false
         frameTick.longValue = 1L
         _uiState.update {
             it.copy(
@@ -295,6 +299,8 @@ class GameViewModel(
     }
 
     fun returnToLobby() {
+        isSecondFingerBoostHeld = false
+        isIndicatorBoostHeld = false
         engine.playerController.reset()
         _uiState.update {
             it.copy(
@@ -306,6 +312,25 @@ class GameViewModel(
 
     fun onJoystickVectorChanged(vectorX: Float, vectorY: Float) {
         engine.playerController.updateJoystickVector(vectorX, vectorY)
+    }
+
+    fun onSecondFingerBoostHeldChanged(held: Boolean) {
+        if (_uiState.value.phase != GamePhase.Playing) return
+        if (isSecondFingerBoostHeld == held) return
+        isSecondFingerBoostHeld = held
+        syncBoostHeldState()
+    }
+
+    fun onIndicatorBoostHeldChanged(held: Boolean) {
+        if (_uiState.value.phase != GamePhase.Playing) return
+        if (isIndicatorBoostHeld == held) return
+        isIndicatorBoostHeld = held
+        syncBoostHeldState()
+    }
+
+    private fun syncBoostHeldState() {
+        engine.setPlayerBoostHeld(isSecondFingerBoostHeld || isIndicatorBoostHeld)
+        _uiState.update { it.copy(hudSnapshot = engine.buildHudSnapshot()) }
     }
 
     fun onToggleBoost() {
