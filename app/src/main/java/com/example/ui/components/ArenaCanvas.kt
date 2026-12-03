@@ -13,14 +13,21 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathEffect
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.graphics.nativeCanvas
 import com.example.game.engine.ArenaEngine
 import com.example.game.engine.ArenaSpatialGrid
+import com.example.game.model.ArenaBoosterPickup
+import com.example.game.model.ArenaBoosterType
 import com.example.game.model.ArenaConfig
 import com.example.game.model.DeathBurstParticle
+import com.example.game.model.NeonShockwaveRing
+import com.example.game.model.NeonSparkParticle
+import com.example.game.model.NeonSparkStyle
 import com.example.game.model.SnakeEntity
 import com.example.ui.theme.ArenaDeepNavy
 import com.example.ui.theme.DangerCrimson
@@ -61,6 +68,25 @@ fun ArenaCanvas(
             setShadowLayer(6f, 0f, 0f, android.graphics.Color.argb(200, 6, 8, 18))
         }
     }
+    val boosterBadgePaint = remember {
+        Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = android.graphics.Color.WHITE
+            textSize = 34f
+            textAlign = Paint.Align.CENTER
+            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+            setShadowLayer(8f, 0f, 0f, android.graphics.Color.argb(210, 255, 160, 0))
+        }
+    }
+    val boosterBadgeStrokePaint = remember {
+        Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = android.graphics.Color.rgb(217, 119, 6)
+            style = Paint.Style.STROKE
+            strokeWidth = 5f
+            textSize = 34f
+            textAlign = Paint.Align.CENTER
+            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+        }
+    }
 
     Canvas(modifier = modifier.fillMaxSize()) {
         @Suppress("UNUSED_VARIABLE")
@@ -82,7 +108,7 @@ fun ArenaCanvas(
 
         val halfWorldW = screenCenterX / zoom
         val halfWorldH = screenCenterY / zoom
-        val cullPad = 95f
+        val cullPad = 130f
         val viewLeft = cam.x - halfWorldW - cullPad
         val viewRight = cam.x + halfWorldW + cullPad
         val viewTop = cam.y - halfWorldH - cullPad
@@ -117,8 +143,27 @@ fun ArenaCanvas(
                 worldTime = engine.worldTimeSeconds,
             )
 
+            drawVisibleBoosters(
+                boosters = engine.boosters,
+                viewLeft = viewLeft,
+                viewRight = viewRight,
+                viewTop = viewTop,
+                viewBottom = viewBottom,
+                worldTime = engine.worldTimeSeconds,
+                badgePaint = boosterBadgePaint,
+                badgeStrokePaint = boosterBadgeStrokePaint,
+            )
+
             drawVisibleParticles(
                 particles = engine.particles,
+                viewLeft = viewLeft,
+                viewRight = viewRight,
+                viewTop = viewTop,
+                viewBottom = viewBottom,
+            )
+
+            drawVisibleShockwaves(
+                rings = engine.sparkParticleSystem.shockwaveRings,
                 viewLeft = viewLeft,
                 viewRight = viewRight,
                 viewTop = viewTop,
@@ -139,6 +184,14 @@ fun ArenaCanvas(
                     )
                 }
             }
+
+            drawVisibleNeonSparks(
+                sparks = engine.sparkParticleSystem.sparkParticles,
+                viewLeft = viewLeft,
+                viewRight = viewRight,
+                viewTop = viewTop,
+                viewBottom = viewBottom,
+            )
         }
     }
 }
@@ -291,6 +344,141 @@ private fun DrawScope.drawVisibleFoodOrbs(
     }
 }
 
+private fun DrawScope.drawVisibleBoosters(
+    boosters: List<ArenaBoosterPickup>,
+    viewLeft: Float,
+    viewRight: Float,
+    viewTop: Float,
+    viewBottom: Float,
+    worldTime: Float,
+    badgePaint: Paint,
+    badgeStrokePaint: Paint,
+) {
+    for (i in boosters.indices) {
+        val booster = boosters[i]
+        if (booster.isCollected) continue
+        if (booster.x < viewLeft || booster.x > viewRight || booster.y < viewTop || booster.y > viewBottom) {
+            continue
+        }
+        val color = booster.type.accentColor
+        val highlight = booster.type.glowHighlightColor
+        val pulse = 1f + 0.10f * sin(worldTime * 4.5f + booster.pulsePhase)
+        val r = booster.radius * pulse
+        val center = Offset(booster.x, booster.y)
+
+        // Bright multi-stop neon bloom (non-dark radial halo)
+        drawCircle(
+            brush = Brush.radialGradient(
+                colors = listOf(
+                    highlight.copy(alpha = 0.52f),
+                    color.copy(alpha = 0.28f),
+                    Color.Transparent,
+                ),
+                center = center,
+                radius = r * 2.15f,
+            ),
+            radius = r * 2.15f,
+            center = center,
+        )
+
+        // Luminous neon orb core (vibrant bright neon gradient, no dark fill)
+        drawCircle(
+            brush = Brush.radialGradient(
+                colors = listOf(
+                    highlight.copy(alpha = 0.96f),
+                    color.copy(alpha = 0.92f),
+                    color.copy(alpha = 0.84f),
+                ),
+                center = center,
+                radius = r,
+            ),
+            radius = r,
+            center = center,
+        )
+
+        // Crisp glowing neon rim
+        drawCircle(
+            color = Color.White.copy(alpha = 0.92f),
+            radius = r,
+            center = center,
+            style = Stroke(width = 3.6f),
+        )
+
+        // Rotating dashed outer neon halo ring
+        drawCircle(
+            color = highlight.copy(alpha = 0.88f),
+            radius = r * 1.34f,
+            center = center,
+            style = Stroke(
+                width = 2.4f,
+                pathEffect = PathEffect.dashPathEffect(floatArrayOf(12f, 10f), worldTime * 38f),
+            ),
+        )
+
+        when (booster.type) {
+            ArenaBoosterType.MAGNET -> {
+                // Enlarged luminous horseshoe U-magnet icon
+                val arcR = r * 0.46f
+                val magnetPath = Path().apply {
+                    moveTo(center.x - arcR, center.y - arcR * 0.46f)
+                    lineTo(center.x - arcR, center.y + arcR * 0.16f)
+                    quadraticTo(center.x - arcR, center.y + arcR, center.x, center.y + arcR)
+                    quadraticTo(center.x + arcR, center.y + arcR, center.x + arcR, center.y + arcR * 0.16f)
+                    lineTo(center.x + arcR, center.y - arcR * 0.46f)
+                }
+                drawPath(
+                    path = magnetPath,
+                    color = color.copy(alpha = 0.95f),
+                    style = Stroke(width = 10.5f, cap = StrokeCap.Round, join = StrokeJoin.Round),
+                )
+                drawPath(
+                    path = magnetPath,
+                    color = Color.White,
+                    style = Stroke(width = 5.8f, cap = StrokeCap.Round, join = StrokeJoin.Round),
+                )
+                drawCircle(color = SolarGold, radius = 4.5f, center = Offset(center.x - arcR, center.y - arcR * 0.68f))
+                drawCircle(color = SolarGold, radius = 4.5f, center = Offset(center.x + arcR, center.y - arcR * 0.68f))
+            }
+
+            ArenaBoosterType.SCORE_2X -> {
+                val textY = center.y + 12f
+                drawContext.canvas.nativeCanvas.drawText(
+                    "2X",
+                    center.x,
+                    textY,
+                    badgeStrokePaint,
+                )
+                drawContext.canvas.nativeCanvas.drawText(
+                    "2X",
+                    center.x,
+                    textY,
+                    badgePaint,
+                )
+            }
+
+            ArenaBoosterType.FREE_TURBO -> {
+                // Enlarged glowing lightning bolt glyph
+                val s = r * 0.62f
+                val bolt = Path().apply {
+                    moveTo(center.x + s * 0.18f, center.y - s)
+                    lineTo(center.x - s * 0.54f, center.y + s * 0.08f)
+                    lineTo(center.x - s * 0.04f, center.y + s * 0.08f)
+                    lineTo(center.x - s * 0.22f, center.y + s)
+                    lineTo(center.x + s * 0.54f, center.y - s * 0.12f)
+                    lineTo(center.x + s * 0.04f, center.y - s * 0.12f)
+                    close()
+                }
+                drawPath(
+                    path = bolt,
+                    color = color.copy(alpha = 0.85f),
+                    style = Stroke(width = 5.5f, join = StrokeJoin.Round),
+                )
+                drawPath(path = bolt, color = Color.White)
+            }
+        }
+    }
+}
+
 private fun DrawScope.drawVisibleParticles(
     particles: List<DeathBurstParticle>,
     viewLeft: Float,
@@ -313,6 +501,127 @@ private fun DrawScope.drawVisibleParticles(
             radius = p.radius * alpha,
             center = center,
         )
+    }
+}
+
+private fun DrawScope.drawVisibleShockwaves(
+    rings: List<NeonShockwaveRing>,
+    viewLeft: Float,
+    viewRight: Float,
+    viewTop: Float,
+    viewBottom: Float,
+) {
+    for (i in rings.indices) {
+        val ring = rings[i]
+        val pad = ring.maxRadius + ring.strokeWidth
+        if (ring.x + pad < viewLeft || ring.x - pad > viewRight ||
+            ring.y + pad < viewTop || ring.y - pad > viewBottom
+        ) {
+            continue
+        }
+        val lifeRatio = (ring.lifeSec / ring.maxLifeSec).coerceIn(0f, 1f)
+        val center = Offset(ring.x, ring.y)
+        val dynamicStroke = (ring.strokeWidth * (0.4f + 0.6f * lifeRatio)).coerceAtLeast(1.2f)
+
+        // Outer diffuse neon shockwave bloom
+        drawCircle(
+            color = ring.color.copy(alpha = lifeRatio * 0.36f),
+            radius = ring.radius,
+            center = center,
+            style = Stroke(width = dynamicStroke * 2.8f),
+        )
+        // Bright neon shockwave ring
+        drawCircle(
+            color = ring.highlightColor.copy(alpha = lifeRatio * 0.88f),
+            radius = ring.radius,
+            center = center,
+            style = Stroke(width = dynamicStroke),
+        )
+        // Crisp white inner glint
+        drawCircle(
+            color = Color.White.copy(alpha = lifeRatio * 0.72f),
+            radius = ring.radius,
+            center = center,
+            style = Stroke(width = (dynamicStroke * 0.38f).coerceAtLeast(1f)),
+        )
+    }
+}
+
+private fun DrawScope.drawVisibleNeonSparks(
+    sparks: List<NeonSparkParticle>,
+    viewLeft: Float,
+    viewRight: Float,
+    viewTop: Float,
+    viewBottom: Float,
+) {
+    for (i in sparks.indices) {
+        val spark = sparks[i]
+        if (spark.x < viewLeft || spark.x > viewRight || spark.y < viewTop || spark.y > viewBottom) {
+            continue
+        }
+        val lifeRatio = (spark.lifeSec / spark.maxLifeSec).coerceIn(0f, 1f)
+        val head = Offset(spark.x, spark.y)
+
+        when (spark.style) {
+            NeonSparkStyle.STREAK -> {
+                val tailFactor = spark.tailScale * (0.35f + 0.65f * lifeRatio)
+                val tail = Offset(
+                    x = spark.x - spark.vx * tailFactor,
+                    y = spark.y - spark.vy * tailFactor,
+                )
+                val w = spark.thickness * (0.45f + 0.55f * lifeRatio)
+
+                // Outer neon bloom streak
+                drawLine(
+                    color = spark.primaryColor.copy(alpha = lifeRatio * 0.36f),
+                    start = tail,
+                    end = head,
+                    strokeWidth = w * 3.1f,
+                    cap = StrokeCap.Round,
+                )
+                // Main glowing neon spark body
+                drawLine(
+                    color = spark.highlightColor.copy(alpha = lifeRatio * 0.90f),
+                    start = tail,
+                    end = head,
+                    strokeWidth = w * 1.45f,
+                    cap = StrokeCap.Round,
+                )
+                // White-hot plasma core
+                drawLine(
+                    color = Color.White.copy(alpha = lifeRatio * 0.96f),
+                    start = tail,
+                    end = head,
+                    strokeWidth = (w * 0.62f).coerceAtLeast(1f),
+                    cap = StrokeCap.Round,
+                )
+                // Intense leading spark head flare
+                drawCircle(
+                    color = Color.White.copy(alpha = lifeRatio * 0.95f),
+                    radius = w * 0.68f,
+                    center = head,
+                )
+            }
+
+            NeonSparkStyle.EMBER -> {
+                val r = spark.thickness * (0.50f + 0.50f * lifeRatio)
+                drawCircle(
+                    color = spark.primaryColor.copy(alpha = lifeRatio * 0.38f),
+                    radius = r * 2.4f,
+                    center = head,
+                )
+                drawCircle(
+                    color = spark.highlightColor.copy(alpha = lifeRatio * 0.90f),
+                    radius = r,
+                    center = head,
+                )
+                drawCircle(
+                    color = Color.White.copy(alpha = lifeRatio * 0.94f),
+                    radius = r * 0.44f,
+                    center = head,
+                )
+            }
+        }
     }
 }
 
@@ -383,6 +692,26 @@ private fun DrawScope.drawSnake(
         radius = headR * 0.62f,
         center = headCenter,
     )
+
+    // Active Magnet booster field aura around player head
+    if (snake.isPlayer && snake.isMagnetBoosterActive) {
+        val wave = (worldTime * 1.4f) % 1f
+        drawCircle(
+            color = NeonCyan.copy(alpha = 0.22f * (1f - wave)),
+            radius = headR * 2.1f + (ArenaConfig.MAGNET_BOOSTER_RADIUS - headR * 2.1f) * wave,
+            center = headCenter,
+            style = Stroke(width = 2.2f),
+        )
+        drawCircle(
+            color = NeonCyan.copy(alpha = 0.14f),
+            radius = ArenaConfig.MAGNET_BOOSTER_RADIUS * 0.5f,
+            center = headCenter,
+            style = Stroke(
+                width = 1.6f,
+                pathEffect = PathEffect.dashPathEffect(floatArrayOf(14f, 12f), -worldTime * 48f),
+            ),
+        )
+    }
 
     // Spawn protection dashed neon ring
     if (isShielded) {

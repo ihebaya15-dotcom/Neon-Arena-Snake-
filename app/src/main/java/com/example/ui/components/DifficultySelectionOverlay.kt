@@ -60,16 +60,15 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.R
 import com.example.game.model.BotDifficulty
-import com.example.ui.theme.ArenaDeepNavy
+import com.example.ui.theme.CyberWhiteTextPrimary
 import com.example.ui.theme.DangerCrimson
-import com.example.ui.theme.HudBorderStroke
-import com.example.ui.theme.HudGlassSurface
+import com.example.ui.theme.LocalIsWhiteHub
 import com.example.ui.theme.NeonCyan
 import com.example.ui.theme.NeonSnakeTheme
 import com.example.ui.theme.SpaceObsidian
-import com.example.ui.theme.TextPrimary
-import com.example.ui.theme.TextSecondary
 import com.example.ui.theme.ToxicLime
+import com.example.ui.theme.forHubContentOnFill
+import com.example.ui.theme.forHubText
 
 @Composable
 fun DifficultySelectionOverlay(
@@ -81,6 +80,7 @@ fun DifficultySelectionOverlay(
 ) {
     BackHandler(onBack = onDismiss)
 
+    val isWhiteHub = LocalIsWhiteHub.current
     val selectedAccent by animateColorAsState(
         targetValue = difficultyColor(selectedDifficulty),
         label = "difficulty_overlay_accent",
@@ -90,7 +90,9 @@ fun DifficultySelectionOverlay(
         contentAlignment = Alignment.Center,
         modifier = modifier
             .fillMaxSize()
-            .background(SpaceObsidian.copy(alpha = 0.84f))
+            .background(
+                if (isWhiteHub) CyberWhiteTextPrimary.copy(alpha = 0.36f) else SpaceObsidian.copy(alpha = 0.84f),
+            )
             .clickable(
                 interactionSource = remember { MutableInteractionSource() },
                 indication = null,
@@ -108,10 +110,13 @@ fun DifficultySelectionOverlay(
                 .clip(RoundedCornerShape(28.dp))
                 .background(
                     brush = Brush.verticalGradient(
-                        colors = listOf(ArenaDeepNavy.copy(alpha = 0.96f), HudGlassSurface),
+                        colors = listOf(
+                            MaterialTheme.colorScheme.surface.copy(alpha = 0.98f),
+                            MaterialTheme.colorScheme.surfaceVariant,
+                        ),
                     ),
                 )
-                .border(1.5.dp, selectedAccent.copy(alpha = 0.55f), RoundedCornerShape(28.dp))
+                .border(1.5.dp, selectedAccent.copy(alpha = 0.70f), RoundedCornerShape(28.dp))
                 .clickable(
                     interactionSource = remember { MutableInteractionSource() },
                     indication = null,
@@ -128,7 +133,7 @@ fun DifficultySelectionOverlay(
                 Text(
                     text = stringResource(R.string.difficulty_overlay_title),
                     style = MaterialTheme.typography.headlineMedium,
-                    color = TextPrimary,
+                    color = MaterialTheme.colorScheme.onSurface,
                     modifier = Modifier.weight(1f),
                 )
                 IconButton(
@@ -136,14 +141,14 @@ fun DifficultySelectionOverlay(
                     modifier = Modifier
                         .size(48.dp)
                         .clip(CircleShape)
-                        .background(SpaceObsidian.copy(alpha = 0.55f))
-                        .border(1.dp, HudBorderStroke, CircleShape)
+                        .background(MaterialTheme.colorScheme.background.copy(alpha = 0.72f))
+                        .border(1.dp, MaterialTheme.colorScheme.outline, CircleShape)
                         .testTag("close_difficulty_overlay_button"),
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.Close,
                         contentDescription = stringResource(R.string.cd_close_overlay),
-                        tint = TextSecondary,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
             }
@@ -153,7 +158,7 @@ fun DifficultySelectionOverlay(
             Text(
                 text = stringResource(R.string.difficulty_overlay_subtitle),
                 style = MaterialTheme.typography.bodyMedium,
-                color = TextSecondary,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
                 textAlign = TextAlign.Start,
                 modifier = Modifier.fillMaxWidth(),
             )
@@ -207,7 +212,7 @@ fun DifficultySelectionOverlay(
                 shape = RoundedCornerShape(18.dp),
                 colors = ButtonDefaults.buttonColors(
                     containerColor = selectedAccent,
-                    contentColor = SpaceObsidian,
+                    contentColor = selectedAccent.forHubContentOnFill(),
                 ),
                 modifier = Modifier
                     .fillMaxWidth()
@@ -241,17 +246,23 @@ private fun DifficultyOptionCard(
     onClick: () -> Unit,
     testTagName: String,
 ) {
+    val isWhiteHub = LocalIsWhiteHub.current
+    val readableAccent = accentColor.forHubText(isWhiteHub)
     val scale by animateFloatAsState(
         targetValue = if (isSelected) 1.015f else 1.0f,
         animationSpec = spring(),
         label = "difficulty_card_scale",
     )
     val bgColor by animateColorAsState(
-        targetValue = if (isSelected) accentColor.copy(alpha = 0.14f) else SpaceObsidian.copy(alpha = 0.60f),
+        targetValue = if (isSelected) {
+            accentColor.copy(alpha = if (isWhiteHub) 0.16f else 0.14f)
+        } else {
+            MaterialTheme.colorScheme.background.copy(alpha = if (isWhiteHub) 0.80f else 0.60f)
+        },
         label = "difficulty_card_bg",
     )
     val borderColor by animateColorAsState(
-        targetValue = if (isSelected) accentColor else HudBorderStroke,
+        targetValue = if (isSelected) accentColor else MaterialTheme.colorScheme.outline,
         label = "difficulty_card_border",
     )
 
@@ -286,13 +297,13 @@ private fun DifficultyOptionCard(
                     modifier = Modifier
                         .size(38.dp)
                         .clip(CircleShape)
-                        .background(accentColor.copy(alpha = 0.18f))
-                        .border(1.dp, accentColor.copy(alpha = 0.55f), CircleShape),
+                        .background(accentColor.copy(alpha = 0.20f))
+                        .border(1.dp, accentColor.copy(alpha = 0.60f), CircleShape),
                 ) {
                     Icon(
                         imageVector = icon,
                         contentDescription = null,
-                        tint = accentColor,
+                        tint = readableAccent,
                         modifier = Modifier.size(20.dp),
                     )
                 }
@@ -300,12 +311,12 @@ private fun DifficultyOptionCard(
                     Text(
                         text = title,
                         style = MaterialTheme.typography.titleMedium,
-                        color = if (isSelected) accentColor else TextPrimary,
+                        color = if (isSelected) readableAccent else MaterialTheme.colorScheme.onSurface,
                     )
                     Text(
                         text = description,
                         style = MaterialTheme.typography.bodyMedium.copy(fontSize = 12.sp, lineHeight = 16.sp),
-                        color = TextSecondary,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
             }
@@ -314,7 +325,7 @@ private fun DifficultyOptionCard(
                 Icon(
                     imageVector = Icons.Rounded.CheckCircle,
                     contentDescription = null,
-                    tint = accentColor,
+                    tint = readableAccent,
                     modifier = Modifier.size(22.dp),
                 )
             }
@@ -362,7 +373,7 @@ private fun DifficultyStatMeter(
         Text(
             text = label,
             style = MaterialTheme.typography.bodyMedium.copy(fontSize = 10.sp, lineHeight = 12.sp),
-            color = TextSecondary,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
             maxLines = 1,
             softWrap = false,
         )
@@ -377,7 +388,7 @@ private fun DifficultyStatMeter(
                         .height(4.dp)
                         .clip(RoundedCornerShape(2.dp))
                         .background(
-                            if (step <= filledSegments) accentColor else HudBorderStroke,
+                            if (step <= filledSegments) accentColor else MaterialTheme.colorScheme.outline,
                         ),
                 )
             }
@@ -396,11 +407,11 @@ private fun difficultyColor(difficulty: BotDifficulty): Color {
 @Preview(showBackground = true, widthDp = 390, heightDp = 844)
 @Composable
 private fun DifficultySelectionOverlayPreview() {
-    NeonSnakeTheme {
+    NeonSnakeTheme(isWhiteHub = true) {
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .background(SpaceObsidian),
+                .background(MaterialTheme.colorScheme.background),
         ) {
             DifficultySelectionOverlay(
                 selectedDifficulty = BotDifficulty.MEDIUM,

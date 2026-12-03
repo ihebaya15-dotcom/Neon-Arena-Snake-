@@ -67,14 +67,13 @@ import com.example.game.model.SnakeSkins
 import com.example.game.model.StoreCategory
 import com.example.game.model.TrailStyle
 import com.example.ui.theme.DangerCrimson
-import com.example.ui.theme.HudBorderStroke
-import com.example.ui.theme.HudGlassSurface
+import com.example.ui.theme.LocalIsWhiteHub
 import com.example.ui.theme.NeonCyan
 import com.example.ui.theme.NeonSnakeTheme
 import com.example.ui.theme.SolarGold
 import com.example.ui.theme.SpaceObsidian
-import com.example.ui.theme.TextPrimary
-import com.example.ui.theme.TextSecondary
+import com.example.ui.theme.forHubContentOnFill
+import com.example.ui.theme.forHubText
 import com.example.ui.viewmodel.StoreValidationFeedback
 
 @Composable
@@ -99,13 +98,13 @@ fun StoreSection(
         Text(
             text = stringResource(R.string.store_title),
             style = MaterialTheme.typography.headlineMedium,
-            color = TextPrimary,
+            color = MaterialTheme.colorScheme.onBackground,
         )
         Spacer(modifier = Modifier.height(4.dp))
         Text(
             text = stringResource(R.string.store_subtitle),
             style = MaterialTheme.typography.bodyMedium,
-            color = TextSecondary,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
         Spacer(modifier = Modifier.height(14.dp))
 
@@ -174,7 +173,7 @@ fun StoreSection(
                             validationFeedback.missingSparks,
                         ),
                         style = MaterialTheme.typography.labelLarge,
-                        color = TextPrimary,
+                        color = MaterialTheme.colorScheme.onSurface,
                         modifier = Modifier.weight(1f),
                     )
                     IconButton(
@@ -184,7 +183,7 @@ fun StoreSection(
                         Icon(
                             imageVector = Icons.Rounded.Close,
                             contentDescription = stringResource(R.string.cd_close_overlay),
-                            tint = TextSecondary,
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.size(16.dp),
                         )
                     }
@@ -221,7 +220,8 @@ fun StoreSection(
                                         .fillMaxWidth()
                                         .height(64.dp)
                                         .clip(RoundedCornerShape(14.dp))
-                                        .background(SpaceObsidian.copy(alpha = 0.7f)),
+                                        .background(SpaceObsidian.copy(alpha = 0.88f))
+                                        .border(1.dp, skin.primaryColor.copy(alpha = 0.35f), RoundedCornerShape(14.dp)),
                                     contentAlignment = Alignment.Center,
                                 ) {
                                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -261,7 +261,8 @@ fun StoreSection(
                                         .fillMaxWidth()
                                         .height(64.dp)
                                         .clip(RoundedCornerShape(14.dp))
-                                        .background(SpaceObsidian.copy(alpha = 0.7f)),
+                                        .background(SpaceObsidian.copy(alpha = 0.88f))
+                                        .border(1.dp, progress.equippedSkin.primaryColor.copy(alpha = 0.35f), RoundedCornerShape(14.dp)),
                                 ) {
                                     Canvas(modifier = Modifier.fillMaxSize()) {
                                         val r = 10.dp.toPx()
@@ -311,7 +312,8 @@ fun StoreSection(
                                         .fillMaxWidth()
                                         .height(64.dp)
                                         .clip(RoundedCornerShape(14.dp))
-                                        .background(SpaceObsidian.copy(alpha = 0.7f)),
+                                        .background(SpaceObsidian.copy(alpha = 0.88f))
+                                        .border(1.dp, progress.equippedSkin.primaryColor.copy(alpha = 0.35f), RoundedCornerShape(14.dp)),
                                 ) {
                                     Canvas(modifier = Modifier.fillMaxSize()) {
                                         val headR = 20.dp.toPx()
@@ -354,16 +356,24 @@ private fun StoreCategoryChip(
     tag: String,
     modifier: Modifier = Modifier,
 ) {
+    val isWhiteHub = LocalIsWhiteHub.current
+    val readableAccent = accentColor.forHubText(isWhiteHub)
     Row(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.Center,
         modifier = modifier
             .minimumInteractiveComponentSize()
             .clip(RoundedCornerShape(14.dp))
-            .background(if (selected) accentColor.copy(alpha = 0.20f) else HudGlassSurface)
+            .background(
+                if (selected) {
+                    accentColor.copy(alpha = if (isWhiteHub) 0.24f else 0.20f)
+                } else {
+                    MaterialTheme.colorScheme.surfaceVariant
+                },
+            )
             .border(
                 width = if (selected) 1.5.dp else 1.dp,
-                color = if (selected) accentColor else HudBorderStroke,
+                color = if (selected) accentColor else MaterialTheme.colorScheme.outline,
                 shape = RoundedCornerShape(14.dp),
             )
             .clickable(onClick = onClick)
@@ -373,14 +383,14 @@ private fun StoreCategoryChip(
         Icon(
             imageVector = icon,
             contentDescription = null,
-            tint = if (selected) accentColor else TextSecondary,
+            tint = if (selected) readableAccent else MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.size(16.dp),
         )
         Spacer(modifier = Modifier.width(5.dp))
         Text(
             text = label,
             style = MaterialTheme.typography.labelLarge.copy(fontSize = 12.sp),
-            color = if (selected) accentColor else TextSecondary,
+            color = if (selected) readableAccent else MaterialTheme.colorScheme.onSurfaceVariant,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )
@@ -399,11 +409,13 @@ private fun StoreItemCard(
     tag: String,
     preview: @Composable () -> Unit,
 ) {
+    val isWhiteHub = LocalIsWhiteHub.current
+    val readableItemAccent = itemAccent.forHubText(isWhiteHub)
     val borderColor by animateColorAsState(
         targetValue = when {
             isEquipped -> itemAccent
-            isUnlocked -> itemAccent.copy(alpha = 0.4f)
-            else -> HudBorderStroke
+            isUnlocked -> itemAccent.copy(alpha = if (isWhiteHub) 0.55f else 0.4f)
+            else -> MaterialTheme.colorScheme.outline
         },
         label = "store_card_border",
     )
@@ -416,7 +428,10 @@ private fun StoreItemCard(
             .clip(RoundedCornerShape(20.dp))
             .background(
                 brush = Brush.verticalGradient(
-                    colors = listOf(HudGlassSurface, SpaceObsidian.copy(alpha = 0.85f)),
+                    colors = listOf(
+                        MaterialTheme.colorScheme.surfaceVariant,
+                        MaterialTheme.colorScheme.surface.copy(alpha = 0.94f),
+                    ),
                 ),
             )
             .border(if (isEquipped) 2.dp else 1.dp, borderColor, RoundedCornerShape(20.dp))
@@ -433,7 +448,7 @@ private fun StoreItemCard(
             Text(
                 text = title,
                 style = MaterialTheme.typography.titleMedium.copy(fontSize = 14.sp),
-                color = TextPrimary,
+                color = MaterialTheme.colorScheme.onSurface,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f),
@@ -442,14 +457,14 @@ private fun StoreItemCard(
                 Icon(
                     imageVector = Icons.Rounded.CheckCircle,
                     contentDescription = stringResource(R.string.store_status_equipped),
-                    tint = itemAccent,
+                    tint = readableItemAccent,
                     modifier = Modifier.size(18.dp),
                 )
             } else if (!isUnlocked && !canAfford) {
                 Icon(
                     imageVector = Icons.Rounded.Lock,
                     contentDescription = null,
-                    tint = TextSecondary,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.size(16.dp),
                 )
             }
@@ -467,7 +482,7 @@ private fun StoreItemCard(
                 Text(
                     text = stringResource(R.string.store_status_equipped),
                     style = MaterialTheme.typography.labelLarge,
-                    color = itemAccent,
+                    color = readableItemAccent,
                 )
             }
         } else if (isUnlocked) {
@@ -482,7 +497,7 @@ private fun StoreItemCard(
                 Text(
                     text = stringResource(R.string.store_action_equip),
                     style = MaterialTheme.typography.labelLarge,
-                    color = TextPrimary,
+                    color = MaterialTheme.colorScheme.onSurface,
                 )
             }
         } else {
@@ -490,8 +505,8 @@ private fun StoreItemCard(
                 onClick = onAction,
                 shape = RoundedCornerShape(12.dp),
                 colors = ButtonDefaults.buttonColors(
-                    containerColor = if (canAfford) SolarGold else HudBorderStroke,
-                    contentColor = if (canAfford) SpaceObsidian else TextSecondary,
+                    containerColor = if (canAfford) SolarGold else MaterialTheme.colorScheme.outline,
+                    contentColor = if (canAfford) SolarGold.forHubContentOnFill() else MaterialTheme.colorScheme.onSurfaceVariant,
                 ),
                 modifier = Modifier
                     .fillMaxWidth()
@@ -513,13 +528,13 @@ private fun StoreItemCard(
     }
 }
 
-@Preview(showBackground = true, widthDp = 390, heightDp = 700, backgroundColor = 0xFF060812)
+@Preview(showBackground = true, widthDp = 390, heightDp = 700)
 @Composable
 private fun StoreSectionPreview() {
-    NeonSnakeTheme {
-        Box(modifier = Modifier.background(SpaceObsidian)) {
+    NeonSnakeTheme(isWhiteHub = true) {
+        Box(modifier = Modifier.background(MaterialTheme.colorScheme.background)) {
             StoreSection(
-                progress = PlayerProgress(sparksBalance = 240),
+                progress = PlayerProgress(sparksBalance = 240, isWhiteHubEnabled = true),
                 selectedCategory = StoreCategory.SKINS,
                 accentColor = NeonCyan,
                 wavePhase = 1.2f,

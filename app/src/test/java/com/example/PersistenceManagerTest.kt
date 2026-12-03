@@ -4,6 +4,8 @@ import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import com.example.data.PersistenceManager
 import com.example.game.economy.EconomyManager
 import com.example.game.economy.PurchaseValidationResult
+import com.example.game.model.BotDifficulty
+import com.example.game.model.ChallengeCatalog
 import com.example.game.model.DeathReason
 import com.example.game.model.EyeStyle
 import com.example.game.model.GameResult
@@ -45,6 +47,7 @@ class PersistenceManagerTest {
         assertEquals(SparksEconomy.INITIAL_STARTER_SPARKS, initial.sparksBalance)
         assertEquals(0, initial.bestScore)
         assertEquals(setOf(SnakeSkins.CYBER_CYAN.id), initial.unlockedSkinIds)
+        assertFalse(initial.isWhiteHubEnabled)
 
         // Record a match earning Sparks and a new high score
         val matchResult = GameResult(
@@ -71,6 +74,9 @@ class PersistenceManagerTest {
         assertTrue(blockedTrail is PurchaseValidationResult.InsufficientFunds)
 
         manager1.selectAccentPreset(UiAccentPreset.SOLAR_GOLD.id)
+        manager1.setSoundMuted(true)
+        manager1.setHapticsEnabled(false)
+        manager1.setWhiteHubEnabled(true)
         manager1.updateHighScore(2100)
         manager1.updateHighScore(900) // Lower score must not overwrite high score
 
@@ -97,6 +103,112 @@ class PersistenceManagerTest {
         assertEquals(SnakeSkins.PLASMA_MAGENTA.id, reloaded.equippedSkinId)
         assertEquals(EyeStyle.PREDATOR_SLIT.id, reloaded.equippedEyeId)
         assertEquals(UiAccentPreset.SOLAR_GOLD.id, reloaded.accentPresetId)
+        assertTrue(reloaded.isSoundMuted)
+        assertFalse(reloaded.isHapticsEnabled)
+        assertTrue(reloaded.isWhiteHubEnabled)
+
+        scope2.cancel()
+    }
+
+    @Test
+    fun persistenceManager_tracksPerDifficultySurvivalBoostersAndOneTimeChallengeClaims() = runBlocking {
+        val backingFile = File(tempFolder.root, "neon_snake_challenges_test.preferences_pb")
+
+        val scope1 = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val dataStore1 = PreferenceDataStoreFactory.create(
+            scope = scope1,
+            produceFile = { backingFile },
+        )
+        val manager1 = PersistenceManager(dataStore1, EconomyManager())
+
+        // Complete EASY 30s survival and creative milestones across matches
+        manager1.recordMatchResult(
+            GameResult(
+                finalScore = 900,
+                peakLength = 48,
+                survivedSeconds = 35,
+                foodEaten = 25,
+                eliminationsCount = 3,
+                bestRank = 2,
+                isNewBest = true,
+                deathReason = DeathReason.ARENA_BOUNDARY,
+                difficulty = BotDifficulty.EASY,
+                boostersCollected = 2,
+                lootOrbsEaten = 7,
+                boostSecondsUsed = 11,
+                collectedBoosterTypeNames = setOf("MAGNET", "SCORE_2X"),
+                boostEliminationsCount = 1,
+                doubleKillCombosCount = 1,
+                pacifistSurvivalSeconds = 20,
+            ),
+            earnedSparks = 40,
+        )
+        manager1.recordMatchResult(
+            GameResult(
+                finalScore = 1400,
+                peakLength = 36,
+                survivedSeconds = 65,
+                foodEaten = 18,
+                eliminationsCount = 0,
+                bestRank = 1,
+                isNewBest = true,
+                deathReason = DeathReason.ENEMY_BODY_COLLISION,
+                difficulty = BotDifficulty.HARD,
+                boostersCollected = 1,
+                lootOrbsEaten = 4,
+                boostSecondsUsed = 6,
+                collectedBoosterTypeNames = setOf("FREE_TURBO"),
+                boostEliminationsCount = 0,
+                doubleKillCombosCount = 0,
+                pacifistSurvivalSeconds = 65,
+            ),
+            earnedSparks = 55,
+        )
+
+        val easyChallenge = ChallengeCatalog.findById("ch_survive_easy_30")!!
+        val awardedFirst = manager1.claimChallengeReward(easyChallenge.id)
+        assertEquals(easyChallenge.rewardSparks, awardedFirst)
+
+        val doubleKillChallenge = ChallengeCatalog.findById("ch_double_kill_window")!!
+        val awardedDoubleKill = manager1.claimChallengeReward(doubleKillChallenge.id)
+        assertEquals(doubleKillChallenge.rewardSparks, awardedDoubleKill)
+
+        // Duplicate claim must award 0
+        val awardedDuplicate = manager1.claimChallengeReward(easyChallenge.id)
+        assertEquals(0, awardedDuplicate)
+
+        // Uncompleted challenge (90s Hard survival) must award 0
+        assertEquals(0, manager1.claimChallengeReward("ch_survive_hard_90"))
+
+        scope1.cancel()
+
+        val scope2 = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val dataStore2 = PreferenceDataStoreFactory.create(
+            scope = scope2,
+            produceFile = { backingFile },
+        )
+        val manager2 = PersistenceManager(dataStore2, EconomyManager())
+        val reloaded = manager2.getSnapshot()
+
+        assertEquals(35, reloaded.bestSurvivalEasySec)
+        assertEquals(0, reloaded.bestSurvivalMediumSec)
+        assertEquals(65, reloaded.bestSurvivalHardSec)
+        assertEquals(48, reloaded.bestPeakLength)
+        assertEquals(3, reloaded.bestMatchEliminations)
+        assertEquals(3, reloaded.totalBoostersCollected)
+        assertEquals(11, reloaded.totalLootOrbsEaten)
+        assertEquals(17, reloaded.totalBoostSecondsUsed)
+        assertEquals(setOf("MAGNET", "SCORE_2X", "FREE_TURBO"), reloaded.collectedBoosterTypes)
+        assertEquals(65, reloaded.bestPacifistSurvivalSec)
+        assertEquals(1, reloaded.totalBoostEliminations)
+        assertEquals(1, reloaded.totalDoubleKillCombos)
+        assertEquals(2, reloaded.allModesThirtySecCount)
+        assertTrue(easyChallenge.id in reloaded.claimedChallengeIds)
+        assertTrue(doubleKillChallenge.id in reloaded.claimedChallengeIds)
+        assertEquals(
+            SparksEconomy.INITIAL_STARTER_SPARKS + 40 + 55 + easyChallenge.rewardSparks + doubleKillChallenge.rewardSparks,
+            reloaded.sparksBalance,
+        )
 
         scope2.cancel()
     }

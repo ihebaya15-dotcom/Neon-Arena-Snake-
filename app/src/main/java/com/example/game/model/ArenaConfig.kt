@@ -42,4 +42,15 @@ object ArenaConfig {
     const val BOT_MIN_DIST_FROM_OTHER_HEAD = 360f
     const val COMBAT_HITBOX_SCALE = 0.80f
     const val ELIMINATION_BONUS_POINTS = 100
+
+    // Temporary Arena Boosters (player-only pickups)
+    const val TARGET_BOOSTER_COUNT = 8
+    const val BOOSTER_PICKUP_RADIUS = 34f
+    const val BOOSTER_LIFE_SEC = 45f
+    const val BOOSTER_RESPAWN_COOLDOWN_SEC = 1.8f
+    const val MAGNET_BOOSTER_DURATION_SEC = 9.0f
+    const val MAGNET_BOOSTER_RADIUS = 250f
+    const val MAGNET_BOOSTER_PULL_SPEED = 780f
+    const val SCORE_2X_DURATION_SEC = 10.0f
+    const val FREE_TURBO_DURATION_SEC = 7.0f
 }

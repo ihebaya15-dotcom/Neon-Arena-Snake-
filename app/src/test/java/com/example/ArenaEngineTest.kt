@@ -1,8 +1,11 @@
 package com.example
 
+import com.example.game.audio.SoundCue
+import com.example.game.audio.SoundPlayer
 import com.example.game.engine.ArenaEngine
 import com.example.game.engine.EngineStepOutcome
 import com.example.game.engine.SnakeController
+import com.example.game.model.ArenaBoosterType
 import com.example.game.model.ArenaConfig
 import com.example.game.model.BotDifficulty
 import com.example.game.model.ControlInput
@@ -811,5 +814,539 @@ class ArenaEngineTest {
         viewModel.onIndicatorBoostHeldChanged(false)
         assertFalse(viewModel.uiState.value.hudSnapshot.isBoostActive)
         assertFalse(player.isBoosting)
+    }
+
+    @Test
+    fun arenaBoosters_onlyPlayerCanCollectAndHudReportsActiveTimer() {
+        val engine = ArenaEngine()
+        engine.startNewGame(SnakeSkins.CYBER_CYAN, currentBestScore = 0, spawnBots = false)
+        val player = engine.playerSnake!!
+
+        // Spawn a SCORE_2X booster directly in front of an enemy bot
+        val botStart = Vec2(2500f, 2500f)
+        val bot = SnakeEntity(
+            id = "bot_booster_ignore",
+            displayName = "IGN-BOT",
+            isPlayer = false,
+            skin = SnakeSkins.PLASMA_MAGENTA,
+            headX = botStart.x,
+            headY = botStart.y,
+            angleRadians = 0f,
+            currentSpeed = ArenaConfig.BASE_SPEED,
+            targetLength = 18f,
+            score = 100,
+            foodEatenCount = 0,
+            spawnProtectionSec = 0f,
+            segments = MutableList(18) { idx -> Vec2(botStart.x - idx * ArenaConfig.SEGMENT_SPACING, botStart.y) },
+        )
+        engine.registerSnake(
+            bot,
+            object : SnakeController {
+                override fun sampleInput(
+                    snake: SnakeEntity,
+                    world: com.example.game.engine.ArenaWorldView,
+                    dtSeconds: Float,
+                ): ControlInput = ControlInput(1f, 0f, false)
+            },
+        )
+        val botBooster = engine.spawnBoosterPickup(ArenaBoosterType.SCORE_2X, botStart.x + 8f, botStart.y)
+
+        engine.step(0.03f)
+        assertFalse("Bots must NOT collect arena boosters", botBooster.isCollected)
+        assertFalse(engine.hasPlayerBooster(ArenaBoosterType.SCORE_2X))
+
+        // Spawn booster right ahead of player moving North
+        val playerBooster = engine.spawnBoosterPickup(ArenaBoosterType.SCORE_2X, player.headX, player.headY - 8f)
+        engine.step(0.03f)
+
+        assertTrue("Player must collect booster", playerBooster.isCollected)
+        assertTrue(engine.hasPlayerBooster(ArenaBoosterType.SCORE_2X))
+        val hud = engine.buildHudSnapshot()
+        assertEquals(1, hud.activeBoosters.size)
+        assertEquals(ArenaBoosterType.SCORE_2X, hud.activeBoosters.first().type)
+        assertTrue(hud.activeBoosters.first().remainingSeconds > 9f)
+    }
+
+    @Test
+    fun magnetBooster_pullsDistantFoodOrbsWithinExpandedRadius() {
+        val engine = ArenaEngine()
+        engine.startNewGame(SnakeSkins.CYBER_CYAN, currentBestScore = 0, spawnBots = false)
+        val player = engine.playerSnake!!
+
+        val distantOrb = FoodOrb(
+            id = 9901,
+            x = player.headX + 200f,
+            y = player.headY,
+            radius = 10f,
+            points = 25,
+            growthValue = 0.75f,
+            colorIndex = 0,
+            pulsePhase = 0f,
+        )
+        val mutableOrbs = engine.foodOrbs as MutableList<FoodOrb>
+        mutableOrbs.add(distantOrb)
+        engine.spatialGrid.rebuildFoodGrid(engine.foodOrbs)
+
+        engine.spawnBoosterPickup(ArenaBoosterType.MAGNET, player.headX, player.headY - 6f)
+        engine.step(0.03f)
+
+        assertTrue(engine.hasPlayerBooster(ArenaBoosterType.MAGNET))
+        assertTrue(player.isMagnetBoosterActive)
+        assertTrue("Magnet booster should pull orb 200u away toward player", distantOrb.x < player.headX + 200f)
+    }
+
+    @Test
+    fun score2xBooster_doublesFoodAndEliminationPoints() {
+        val engine = ArenaEngine()
+        engine.startNewGame(SnakeSkins.CYBER_CYAN, currentBestScore = 0, spawnBots = false)
+        val player = engine.playerSnake!!
+        player.spawnProtectionSec = 0f
+
+        engine.spawnBoosterPickup(ArenaBoosterType.SCORE_2X, player.headX, player.headY - 6f)
+
+        val bonusOrb = FoodOrb(
+            id = 9902,
+            x = player.headX,
+            y = player.headY - 12f,
+            radius = 10f,
+            points = 25,
+            growthValue = 0.75f,
+            colorIndex = 1,
+            pulsePhase = 0f,
+        )
+        (engine.foodOrbs as MutableList<FoodOrb>).add(bonusOrb)
+        engine.spatialGrid.rebuildFoodGrid(engine.foodOrbs)
+
+        engine.step(0.03f)
+        assertTrue(bonusOrb.isConsumed)
+        assertTrue("25-point orb must award 50 points with SCORE_2X", player.score >= 50)
+
+        val scoreBeforeKill = player.score
+        val victimSegs = MutableList(16) { idx -> Vec2(player.headX - 80f - idx * 13.5f, player.headY + 120f) }
+        val victim = SnakeEntity(
+            id = "bot_2x_victim",
+            displayName = "TARGET",
+            isPlayer = false,
+            skin = SnakeSkins.SOLAR_GOLD,
+            headX = player.headX - 10f,
+            headY = player.headY + 120f,
+            angleRadians = 0f,
+            currentSpeed = ArenaConfig.BASE_SPEED,
+            targetLength = 16f,
+            score = 100,
+            foodEatenCount = 0,
+            spawnProtectionSec = 0f,
+            segments = victimSegs,
+        )
+        engine.registerSnake(
+            victim,
+            object : SnakeController {
+                override fun sampleInput(
+                    snake: SnakeEntity,
+                    world: com.example.game.engine.ArenaWorldView,
+                    dtSeconds: Float,
+                ): ControlInput = ControlInput(1f, 0f, false)
+            },
+        )
+        repeat(4) { engine.step(0.03f) }
+        assertTrue(
+            "Elimination under SCORE_2X must award 2x bonus points",
+            player.score >= scoreBeforeKill + ArenaConfig.ELIMINATION_BONUS_POINTS * 2,
+        )
+    }
+
+    @Test
+    fun freeTurboBooster_boostsAtMinimumLengthWithoutDrainingSegments() {
+        val engine = ArenaEngine()
+        engine.startNewGame(SnakeSkins.CYBER_CYAN, currentBestScore = 0, spawnBots = false)
+        val player = engine.playerSnake!!
+        player.targetLength = ArenaConfig.MIN_BOOST_SEGMENT_COUNT.toFloat()
+
+        engine.spawnBoosterPickup(ArenaBoosterType.FREE_TURBO, player.headX, player.headY - 6f)
+        // Frame 1 moves onto the pickup and collects it; frame 2 applies turbo movement speed
+        engine.step(0.03f)
+        engine.step(0.03f)
+
+        assertTrue(engine.hasPlayerBooster(ArenaBoosterType.FREE_TURBO))
+        assertTrue(player.isBoosting)
+        assertEquals(
+            ArenaConfig.BASE_SPEED * ArenaConfig.BOOST_SPEED_MULTIPLIER,
+            player.currentSpeed,
+            1.0f,
+        )
+        assertEquals(
+            ArenaConfig.MIN_BOOST_SEGMENT_COUNT.toFloat(),
+            player.targetLength,
+            0.001f,
+        )
+
+        // Advance beyond FREE_TURBO_DURATION_SEC while turning back toward center so player stays in-bounds
+        val stepsToExpire = (ArenaConfig.FREE_TURBO_DURATION_SEC / 0.05f).toInt() + 2
+        repeat(stepsToExpire) { idx ->
+            val dir = if ((idx / 25) % 2 == 0) 1f else -1f
+            engine.playerController.updateJoystickVector(dir, 0.3f)
+            val outcome = engine.step(0.05f)
+            assertTrue(outcome is EngineStepOutcome.Running)
+        }
+        assertFalse(engine.hasPlayerBooster(ArenaBoosterType.FREE_TURBO))
+        assertFalse(player.isBoosting)
+    }
+
+    @Test
+    fun soundCues_playOnceOnBoostIgnitionBoosterCollectEliminationAndGameOverRespectingMute() {
+        val playedCues = mutableListOf<SoundCue>()
+        val viewModel = GameViewModel(
+            persistenceManager = null,
+            soundPlayer = SoundPlayer { cue -> playedCues.add(cue) },
+        )
+        viewModel.startGame(BotDifficulty.EASY)
+
+        // 1. Hold second finger -> single BOOST_IGNITION on start, not repeated while held
+        viewModel.onSecondFingerBoostHeldChanged(true)
+        repeat(4) { viewModel.stepSimulation(0.03f) }
+        assertEquals(1, playedCues.count { it == SoundCue.BOOST_IGNITION })
+        viewModel.onSecondFingerBoostHeldChanged(false)
+        playedCues.clear()
+
+        // 2. Collect MAGNET booster -> emits BOOSTER_COLLECT
+        val player = viewModel.engine.playerSnake!!
+        player.spawnProtectionSec = 0f
+        viewModel.engine.spawnBoosterPickup(ArenaBoosterType.MAGNET, player.headX, player.headY - 6f)
+        viewModel.stepSimulation(0.03f)
+        assertTrue(SoundCue.BOOSTER_COLLECT in playedCues)
+        playedCues.clear()
+
+        // 3. Mute toggles off playback cleanly
+        viewModel.toggleSoundMuted()
+        assertTrue(viewModel.uiState.value.progress.isSoundMuted)
+        viewModel.onSecondFingerBoostHeldChanged(true)
+        assertTrue("Muted state must suppress sound playback", playedCues.isEmpty())
+        viewModel.onSecondFingerBoostHeldChanged(false)
+        viewModel.toggleSoundMuted()
+        assertFalse(viewModel.uiState.value.progress.isSoundMuted)
+
+        // 4. Bot elimination -> emits ELIMINATION
+        val victimSegs = MutableList(16) { idx -> Vec2(player.headX - 80f - idx * 13.5f, player.headY + 120f) }
+        val victim = SnakeEntity(
+            id = "bot_sfx_victim",
+            displayName = "SFX-BOT",
+            isPlayer = false,
+            skin = SnakeSkins.SOLAR_GOLD,
+            headX = player.headX - 10f,
+            headY = player.headY + 120f,
+            angleRadians = 0f,
+            currentSpeed = ArenaConfig.BASE_SPEED,
+            targetLength = 16f,
+            score = 100,
+            foodEatenCount = 0,
+            spawnProtectionSec = 0f,
+            segments = victimSegs,
+        )
+        viewModel.engine.registerSnake(
+            victim,
+            object : SnakeController {
+                override fun sampleInput(
+                    snake: SnakeEntity,
+                    world: com.example.game.engine.ArenaWorldView,
+                    dtSeconds: Float,
+                ): ControlInput = ControlInput(1f, 0f, false)
+            },
+        )
+        repeat(4) { viewModel.stepSimulation(0.03f) }
+        assertTrue(SoundCue.ELIMINATION in playedCues)
+        playedCues.clear()
+
+        // 5. Player hitting wall -> emits GAME_OVER
+        player.headX = 2f
+        player.angleRadians = kotlin.math.PI.toFloat()
+        viewModel.stepSimulation(0.03f)
+        assertTrue(SoundCue.GAME_OVER in playedCues)
+    }
+
+    @Test
+    fun settingsOverlayAndHapticsToggle_updateUiStateCleanly() {
+        val viewModel = GameViewModel(persistenceManager = null)
+        assertFalse(viewModel.uiState.value.isSettingsOverlayVisible)
+        assertTrue(viewModel.uiState.value.progress.isHapticsEnabled)
+        assertFalse(viewModel.uiState.value.progress.isWhiteHubEnabled)
+
+        viewModel.openSettingsOverlay()
+        assertTrue(viewModel.uiState.value.isSettingsOverlayVisible)
+
+        viewModel.toggleWhiteHubTheme()
+        assertTrue(viewModel.uiState.value.progress.isWhiteHubEnabled)
+
+        viewModel.toggleHapticsEnabled()
+        assertFalse(viewModel.uiState.value.progress.isHapticsEnabled)
+
+        viewModel.toggleSoundMuted()
+        assertTrue(viewModel.uiState.value.progress.isSoundMuted)
+
+        viewModel.dismissSettingsOverlay()
+        assertFalse(viewModel.uiState.value.isSettingsOverlayVisible)
+    }
+
+    @Test
+    fun boosterSparkParticleSystem_emitsExpandsAndPrunesNeonSparksOnCollection() {
+        val engine = ArenaEngine()
+        engine.startNewGame(SnakeSkins.CYBER_CYAN, currentBestScore = 0, spawnBots = false)
+        val player = engine.playerSnake!!
+
+        assertTrue(engine.sparkParticleSystem.sparkParticles.isEmpty())
+        assertTrue(engine.sparkParticleSystem.shockwaveRings.isEmpty())
+
+        val booster = engine.spawnBoosterPickup(
+            type = ArenaBoosterType.FREE_TURBO,
+            x = player.headX,
+            y = player.headY - 6f,
+        )
+        engine.step(0.03f)
+
+        assertTrue(booster.isCollected)
+        val sparks = engine.sparkParticleSystem.sparkParticles
+        val rings = engine.sparkParticleSystem.shockwaveRings
+        assertEquals(28, sparks.size)
+        assertEquals(2, rings.size)
+        assertTrue(sparks.all { it.primaryColor == ArenaBoosterType.FREE_TURBO.accentColor })
+        assertTrue(sparks.any { it.style == com.example.game.model.NeonSparkStyle.STREAK })
+        assertTrue(sparks.any { it.style == com.example.game.model.NeonSparkStyle.EMBER })
+
+        val initialRingRadius = rings.first().radius
+        val firstSpark = sparks.first()
+        val initialSparkX = firstSpark.x
+        val initialSparkY = firstSpark.y
+
+        // Step a few frames and verify shockwaves expand and sparks move outward
+        repeat(4) { engine.step(0.03f) }
+        assertTrue(rings.first().radius > initialRingRadius)
+        assertTrue(hypot(firstSpark.x - initialSparkX, firstSpark.y - initialSparkY) > 1f)
+
+        // Advance past max spark lifetime (~0.75s) -> all temporary particles & rings prune cleanly
+        repeat(20) { engine.step(0.05f) }
+        assertTrue("All expired neon sparks should be pruned", engine.sparkParticleSystem.sparkParticles.isEmpty())
+        assertTrue("All expired shockwave rings should be pruned", engine.sparkParticleSystem.shockwaveRings.isEmpty())
+
+        // Emit again and verify startNewGame resets active particles
+        engine.spawnBoosterPickup(ArenaBoosterType.MAGNET, player.headX, player.headY - 6f)
+        engine.step(0.03f)
+        assertTrue(engine.sparkParticleSystem.sparkParticles.isNotEmpty())
+        engine.startNewGame(SnakeSkins.CYBER_CYAN, currentBestScore = 0, spawnBots = false)
+        assertTrue(engine.sparkParticleSystem.sparkParticles.isEmpty())
+        assertTrue(engine.sparkParticleSystem.shockwaveRings.isEmpty())
+    }
+
+    @Test
+    fun challengeCatalog_strictlyOrderedFromEasiestToHardestWithEscalatingRewards() {
+        val challenges = com.example.game.model.ChallengeCatalog.all
+        assertEquals(18, challenges.size)
+        for (i in 0 until challenges.lastIndex) {
+            val current = challenges[i]
+            val next = challenges[i + 1]
+            assertTrue(
+                "Challenge order must increase strictly: ${current.id} -> ${next.id}",
+                current.difficultyOrder < next.difficultyOrder,
+            )
+            assertTrue(
+                "Challenge difficulty tier must not regress: ${current.id} -> ${next.id}",
+                current.tier.orderRank <= next.tier.orderRank,
+            )
+            assertTrue(
+                "Harder challenges must grant higher Sparks rewards: ${current.id} (${current.rewardSparks}) vs ${next.id} (${next.rewardSparks})",
+                current.rewardSparks < next.rewardSparks,
+            )
+        }
+    }
+
+    @Test
+    fun arenaEngine_gameResultTracksDifficultyAndBoostersCollected() {
+        val engine = ArenaEngine()
+        engine.startNewGame(
+            playerSkin = SnakeSkins.CYBER_CYAN,
+            currentBestScore = 0,
+            spawnBots = false,
+            difficulty = BotDifficulty.HARD,
+        )
+        val player = engine.playerSnake!!
+
+        engine.spawnBoosterPickup(ArenaBoosterType.MAGNET, player.headX, player.headY - 6f)
+        engine.spawnBoosterPickup(ArenaBoosterType.SCORE_2X, player.headX, player.headY - 12f)
+        engine.step(0.03f)
+        engine.step(0.03f)
+
+        // Drive into top boundary to end the round
+        player.headY = 2f
+        player.angleRadians = (-kotlin.math.PI / 2.0).toFloat()
+        val outcome = engine.step(0.03f)
+
+        assertTrue(outcome is EngineStepOutcome.Ended)
+        val result = (outcome as EngineStepOutcome.Ended).result
+        assertEquals(BotDifficulty.HARD, result.difficulty)
+        assertEquals(2, result.boostersCollected)
+    }
+
+    @Test
+    fun gameViewModel_challengesCompleteViaMatchesAndClaimOnceForSparks() {
+        val viewModel = GameViewModel(persistenceManager = null)
+        val startingSparks = viewModel.uiState.value.progress.sparksBalance
+
+        // Attempting to claim an incomplete challenge must do nothing
+        viewModel.claimChallengeReward("ch_boosters_3")
+        assertEquals(startingSparks, viewModel.uiState.value.progress.sparksBalance)
+        assertEquals(0, com.example.game.model.ChallengeCatalog.claimableCount(viewModel.uiState.value.progress))
+
+        // Collect 3 boosters in a match and finish the round
+        viewModel.startGame(BotDifficulty.EASY)
+        val player = viewModel.engine.playerSnake!!
+        repeat(3) { idx ->
+            viewModel.engine.spawnBoosterPickup(
+                ArenaBoosterType.MAGNET,
+                player.headX,
+                player.headY - 6f - idx * 4f,
+            )
+            viewModel.stepSimulation(0.03f)
+        }
+        player.headY = 2f
+        player.angleRadians = (-kotlin.math.PI / 2.0).toFloat()
+        viewModel.stepSimulation(0.03f)
+
+        val postMatchState = viewModel.uiState.value
+        assertEquals(3, postMatchState.progress.totalBoostersCollected)
+        val boosterChallenge = com.example.game.model.ChallengeCatalog.findById("ch_boosters_3")!!
+        assertTrue(
+            com.example.game.model.ChallengeCatalog.evaluateOne(boosterChallenge, postMatchState.progress).isClaimable,
+        )
+
+        val sparksBeforeClaim = postMatchState.progress.sparksBalance
+        viewModel.claimChallengeReward("ch_boosters_3")
+        assertEquals(sparksBeforeClaim + boosterChallenge.rewardSparks, viewModel.uiState.value.progress.sparksBalance)
+        assertTrue("ch_boosters_3" in viewModel.uiState.value.progress.claimedChallengeIds)
+
+        // Second claim must be ignored (one-time reward)
+        viewModel.claimChallengeReward("ch_boosters_3")
+        assertEquals(sparksBeforeClaim + boosterChallenge.rewardSparks, viewModel.uiState.value.progress.sparksBalance)
+
+        // Claimed Sparks can be spent in the Store immediately
+        viewModel.purchaseOrEquipSkin(SnakeSkins.SOLAR_GOLD)
+        assertTrue(SnakeSkins.SOLAR_GOLD.id in viewModel.uiState.value.progress.unlockedSkinIds)
+    }
+
+    @Test
+    fun arenaEngine_tracksCreativeChallengeTelemetryLootBoostComboAndTypes() {
+        val engine = ArenaEngine()
+        engine.startNewGame(
+            playerSkin = SnakeSkins.CYBER_CYAN,
+            currentBestScore = 0,
+            spawnBots = false,
+            difficulty = BotDifficulty.MEDIUM,
+        )
+        val player = engine.playerSnake!!
+        player.spawnProtectionSec = 0f
+
+        // 1. Collect all 3 distinct booster types (MAGNET, SCORE_2X, FREE_TURBO)
+        engine.spawnBoosterPickup(ArenaBoosterType.MAGNET, player.headX, player.headY - 4f)
+        engine.spawnBoosterPickup(ArenaBoosterType.SCORE_2X, player.headX, player.headY - 8f)
+        engine.spawnBoosterPickup(ArenaBoosterType.FREE_TURBO, player.headX, player.headY - 12f)
+        repeat(4) { engine.step(0.03f) }
+
+        // 2. Eat a loot drop orb directly ahead
+        val mutableOrbs = engine.foodOrbs as MutableList<FoodOrb>
+        mutableOrbs.add(
+            FoodOrb(
+                id = 9950,
+                x = player.headX,
+                y = player.headY - 6f,
+                radius = 12f,
+                points = 45,
+                growthValue = 1.0f,
+                colorIndex = 0,
+                pulsePhase = 0f,
+                isLootDrop = true,
+            ),
+        )
+        engine.spatialGrid.rebuildFoodGrid(engine.foodOrbs)
+        engine.step(0.03f)
+
+        // 3. Hold boost for > 1.0s while moving straight North near center, then eliminate two bots within 12s
+        engine.setPlayerBoostHeld(true)
+        engine.playerController.updateJoystickVector(0f, -1f)
+        repeat(40) { engine.step(0.03f) }
+
+        fun spawnSacrificeBot(id: String) {
+            val targetSeg = player.segments[6]
+            val segs = MutableList(16) { idx -> Vec2(targetSeg.x - 10f - idx * 13.5f, targetSeg.y) }
+            val bot = SnakeEntity(
+                id = id,
+                displayName = id,
+                isPlayer = false,
+                skin = SnakeSkins.SOLAR_GOLD,
+                headX = targetSeg.x - 10f,
+                headY = targetSeg.y,
+                angleRadians = 0f,
+                currentSpeed = ArenaConfig.BASE_SPEED,
+                targetLength = 16f,
+                score = 100,
+                foodEatenCount = 0,
+                spawnProtectionSec = 0f,
+                segments = segs,
+            )
+            engine.registerSnake(
+                bot,
+                object : SnakeController {
+                    override fun sampleInput(
+                        snake: SnakeEntity,
+                        world: com.example.game.engine.ArenaWorldView,
+                        dtSeconds: Float,
+                    ): ControlInput = ControlInput(1f, 0f, false)
+                },
+            )
+        }
+
+        spawnSacrificeBot("combo_bot_1")
+        repeat(3) { engine.step(0.03f) }
+        spawnSacrificeBot("combo_bot_2")
+        repeat(3) { engine.step(0.03f) }
+
+        // End round on right wall
+        player.headX = ArenaConfig.ARENA_WIDTH - 2f
+        player.angleRadians = 0f
+        val outcome = engine.step(0.03f)
+        assertTrue(outcome is EngineStepOutcome.Ended)
+        val result = (outcome as EngineStepOutcome.Ended).result
+
+        assertEquals(3, result.collectedBoosterTypeNames.size)
+        assertTrue(result.lootOrbsEaten >= 1)
+        assertTrue(result.boostSecondsUsed >= 1)
+        assertTrue("Expected >= 2 boost eliminations, got ${result.boostEliminationsCount}", result.boostEliminationsCount >= 2)
+        assertEquals(1, result.doubleKillCombosCount)
+
+        // Verify allModesThirtySecCount and all-achievements challenge tracking
+        val partialModes = PlayerProgress(bestSurvivalEasySec = 30, bestSurvivalMediumSec = 35, bestSurvivalHardSec = 29)
+        assertEquals(2, partialModes.allModesThirtySecCount)
+        val allModes = partialModes.copy(bestSurvivalHardSec = 30)
+        assertEquals(3, allModes.allModesThirtySecCount)
+
+        val allAchChallenge = com.example.game.model.ChallengeCatalog.findById("ch_all_achievements")!!
+        val threeOfFourAch = PlayerProgress(
+            totalEliminations = 5,
+            bestScore = 1500,
+            totalMatches = 5,
+        )
+        assertEquals(3, threeOfFourAch.unlockedAchievementsCount)
+        assertFalse(com.example.game.model.ChallengeCatalog.evaluateOne(allAchChallenge, threeOfFourAch).isClaimable)
+
+        val fourOfFourAch = threeOfFourAch.copy(
+            unlockedSkinIds = setOf(
+                SnakeSkins.CYBER_CYAN.id,
+                SnakeSkins.PLASMA_MAGENTA.id,
+                SnakeSkins.SOLAR_GOLD.id,
+            ),
+            unlockedTrailIds = setOf(TrailStyle.CLASSIC_GLOW.id, TrailStyle.PLASMA_SPARKS.id),
+            unlockedEyeIds = setOf(EyeStyle.CYBER_ROUND.id, EyeStyle.PREDATOR_SLIT.id),
+        )
+        assertEquals(4, fourOfFourAch.unlockedAchievementsCount)
+        val achStatus = com.example.game.model.ChallengeCatalog.evaluateOne(allAchChallenge, fourOfFourAch)
+        assertTrue(achStatus.isCompleted)
+        assertTrue(achStatus.isClaimable)
+        assertEquals(420, achStatus.definition.rewardSparks)
     }
 }

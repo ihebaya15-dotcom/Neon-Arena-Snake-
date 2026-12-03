@@ -51,13 +51,14 @@ import com.example.game.model.SnakeSkin
 import com.example.game.model.SnakeSkins
 import com.example.game.model.TrailStyle
 import com.example.game.model.UiAccentPreset
-import com.example.ui.theme.HudBorderStroke
-import com.example.ui.theme.HudGlassSurface
+import com.example.ui.theme.ArenaDeepNavy
+import com.example.ui.theme.CyberWhiteTextPrimary
+import com.example.ui.theme.LocalIsWhiteHub
 import com.example.ui.theme.NeonCyan
 import com.example.ui.theme.NeonSnakeTheme
 import com.example.ui.theme.SpaceObsidian
-import com.example.ui.theme.TextPrimary
-import com.example.ui.theme.TextSecondary
+import com.example.ui.theme.forHubContentOnFill
+import com.example.ui.theme.forHubText
 
 @Composable
 fun CustomizeSection(
@@ -70,6 +71,8 @@ fun CustomizeSection(
     onSelectAccentPreset: (UiAccentPreset) -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val isWhiteHub = LocalIsWhiteHub.current
+    val readableAccent = accentColor.forHubText(isWhiteHub)
     var boostPreviewActive by remember { mutableStateOf(true) }
 
     Column(
@@ -86,7 +89,7 @@ fun CustomizeSection(
             Text(
                 text = stringResource(R.string.customize_title),
                 style = MaterialTheme.typography.headlineMedium,
-                color = TextPrimary,
+                color = MaterialTheme.colorScheme.onBackground,
             )
             FilterChip(
                 selected = boostPreviewActive,
@@ -100,9 +103,9 @@ fun CustomizeSection(
                     )
                 },
                 colors = FilterChipDefaults.filterChipColors(
-                    selectedContainerColor = accentColor.copy(alpha = 0.22f),
-                    selectedLabelColor = accentColor,
-                    selectedLeadingIconColor = accentColor,
+                    selectedContainerColor = accentColor.copy(alpha = 0.24f),
+                    selectedLabelColor = readableAccent,
+                    selectedLeadingIconColor = readableAccent,
                 ),
                 modifier = Modifier.testTag("customize_boost_preview_toggle"),
             )
@@ -115,8 +118,10 @@ fun CustomizeSection(
                 .fillMaxWidth()
                 .height(155.dp)
                 .clip(RoundedCornerShape(24.dp))
-                .background(HudGlassSurface)
-                .border(1.5.dp, accentColor.copy(alpha = 0.50f), RoundedCornerShape(24.dp)),
+                .background(
+                    Brush.radialGradient(listOf(ArenaDeepNavy, SpaceObsidian)),
+                )
+                .border(1.6.dp, accentColor.copy(alpha = 0.65f), RoundedCornerShape(24.dp)),
         ) {
             CoordinatedSnakePreviewCanvas(
                 skin = progress.equippedSkin,
@@ -139,6 +144,7 @@ fun CustomizeSection(
                 .fillMaxWidth()
                 .horizontalScroll(rememberScrollState()),
         ) {
+            val selectedRingColor = if (isWhiteHub) CyberWhiteTextPrimary else Color.White
             SnakeSkins.all.filter { it.id in progress.unlockedSkinIds }.forEach { skin ->
                 val isSelected = skin.id == progress.equippedSkinId
                 Box(
@@ -152,7 +158,7 @@ fun CustomizeSection(
                         )
                         .border(
                             width = if (isSelected) 3.dp else 1.5.dp,
-                            color = if (isSelected) Color.White else HudBorderStroke,
+                            color = if (isSelected) selectedRingColor else MaterialTheme.colorScheme.outline,
                             shape = CircleShape,
                         )
                         .clickable { onSelectSkin(skin) }
@@ -162,7 +168,7 @@ fun CustomizeSection(
                         Icon(
                             imageVector = Icons.Rounded.Check,
                             contentDescription = skin.displayName,
-                            tint = SpaceObsidian,
+                            tint = skin.primaryColor.forHubContentOnFill(),
                             modifier = Modifier.size(22.dp),
                         )
                     }
@@ -188,8 +194,8 @@ fun CustomizeSection(
                     onClick = { onSelectTrail(trail) },
                     label = { Text(text = stringResource(trail.nameResId)) },
                     colors = FilterChipDefaults.filterChipColors(
-                        selectedContainerColor = accentColor.copy(alpha = 0.22f),
-                        selectedLabelColor = accentColor,
+                        selectedContainerColor = accentColor.copy(alpha = 0.24f),
+                        selectedLabelColor = readableAccent,
                     ),
                     modifier = Modifier.testTag("customize_trail_${trail.id}"),
                 )
@@ -214,8 +220,8 @@ fun CustomizeSection(
                     onClick = { onSelectEye(eye) },
                     label = { Text(text = stringResource(eye.nameResId)) },
                     colors = FilterChipDefaults.filterChipColors(
-                        selectedContainerColor = accentColor.copy(alpha = 0.22f),
-                        selectedLabelColor = accentColor,
+                        selectedContainerColor = accentColor.copy(alpha = 0.24f),
+                        selectedLabelColor = readableAccent,
                     ),
                     modifier = Modifier.testTag("customize_eye_${eye.id}"),
                 )
@@ -235,19 +241,23 @@ fun CustomizeSection(
                 .horizontalScroll(rememberScrollState())
                 .padding(bottom = 16.dp),
         ) {
+            val selectedRingColor = if (isWhiteHub) CyberWhiteTextPrimary else Color.White
             UiAccentPreset.entries.forEach { preset ->
                 val isSelected = preset.id == progress.accentPresetId
                 val swatchColor = preset.resolveColor(progress.equippedSkin)
+                val readableSwatch = swatchColor.forHubText(isWhiteHub)
                 if (preset == UiAccentPreset.SYNC_WITH_SKIN) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         modifier = Modifier
                             .minimumInteractiveComponentSize()
                             .clip(RoundedCornerShape(16.dp))
-                            .background(if (isSelected) swatchColor.copy(alpha = 0.20f) else HudGlassSurface)
+                            .background(
+                                if (isSelected) swatchColor.copy(alpha = 0.22f) else MaterialTheme.colorScheme.surfaceVariant,
+                            )
                             .border(
                                 width = if (isSelected) 2.dp else 1.dp,
-                                color = if (isSelected) swatchColor else HudBorderStroke,
+                                color = if (isSelected) swatchColor else MaterialTheme.colorScheme.outline,
                                 shape = RoundedCornerShape(16.dp),
                             )
                             .clickable { onSelectAccentPreset(preset) }
@@ -257,14 +267,14 @@ fun CustomizeSection(
                         Icon(
                             imageVector = Icons.Rounded.AutoAwesome,
                             contentDescription = null,
-                            tint = swatchColor,
+                            tint = readableSwatch,
                             modifier = Modifier.size(18.dp),
                         )
                         Spacer(modifier = Modifier.width(6.dp))
                         Text(
                             text = stringResource(R.string.customize_sync_auto),
                             style = MaterialTheme.typography.labelLarge,
-                            color = if (isSelected) swatchColor else TextPrimary,
+                            color = if (isSelected) readableSwatch else MaterialTheme.colorScheme.onSurface,
                         )
                     }
                 } else {
@@ -277,7 +287,7 @@ fun CustomizeSection(
                             .background(swatchColor)
                             .border(
                                 width = if (isSelected) 3.dp else 1.5.dp,
-                                color = if (isSelected) Color.White else HudBorderStroke,
+                                color = if (isSelected) selectedRingColor else MaterialTheme.colorScheme.outline,
                                 shape = CircleShape,
                             )
                             .clickable { onSelectAccentPreset(preset) }
@@ -287,7 +297,7 @@ fun CustomizeSection(
                             Icon(
                                 imageVector = Icons.Rounded.Palette,
                                 contentDescription = preset.name,
-                                tint = SpaceObsidian,
+                                tint = swatchColor.forHubContentOnFill(),
                                 modifier = Modifier.size(18.dp),
                             )
                         }
@@ -303,20 +313,21 @@ private fun SectionHeader(title: String) {
     Text(
         text = title,
         style = MaterialTheme.typography.titleMedium,
-        color = TextSecondary,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
     )
 }
 
-@Preview(showBackground = true, widthDp = 390, heightDp = 700, backgroundColor = 0xFF060812)
+@Preview(showBackground = true, widthDp = 390, heightDp = 700)
 @Composable
 private fun CustomizeSectionPreview() {
-    NeonSnakeTheme {
-        Box(modifier = Modifier.background(SpaceObsidian)) {
+    NeonSnakeTheme(isWhiteHub = true) {
+        Box(modifier = Modifier.background(MaterialTheme.colorScheme.background)) {
             CustomizeSection(
                 progress = PlayerProgress(
                     unlockedSkinIds = setOf(SnakeSkins.CYBER_CYAN.id, SnakeSkins.PLASMA_MAGENTA.id),
                     unlockedTrailIds = setOf(TrailStyle.CLASSIC_GLOW.id, TrailStyle.PLASMA_SPARKS.id),
                     unlockedEyeIds = setOf(EyeStyle.CYBER_ROUND.id, EyeStyle.NEON_VISOR.id),
+                    isWhiteHubEnabled = true,
                 ),
                 accentColor = NeonCyan,
                 wavePhase = 0.8f,

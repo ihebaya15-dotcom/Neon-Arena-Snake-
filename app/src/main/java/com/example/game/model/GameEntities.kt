@@ -150,6 +150,39 @@ data class DeathBurstParticle(
     val color: Color,
 )
 
+enum class NeonSparkStyle {
+    STREAK,
+    EMBER,
+}
+
+data class NeonSparkParticle(
+    var x: Float,
+    var y: Float,
+    var vx: Float,
+    var vy: Float,
+    var lifeSec: Float,
+    val maxLifeSec: Float,
+    val thickness: Float,
+    val tailScale: Float,
+    val dragPer60FpsFrame: Float,
+    val primaryColor: Color,
+    val highlightColor: Color,
+    val style: NeonSparkStyle,
+)
+
+data class NeonShockwaveRing(
+    val x: Float,
+    val y: Float,
+    val startRadius: Float,
+    var radius: Float,
+    val maxRadius: Float,
+    var lifeSec: Float,
+    val maxLifeSec: Float,
+    val strokeWidth: Float,
+    val color: Color,
+    val highlightColor: Color,
+)
+
 data class SnakeEntity(
     val id: String,
     val displayName: String,
@@ -164,6 +197,8 @@ data class SnakeEntity(
     var foodEatenCount: Int,
     var eliminationsCount: Int = 0,
     var isBoosting: Boolean = false,
+    var isMagnetBoosterActive: Boolean = false,
+    var isFreeTurboActive: Boolean = false,
     var spawnProtectionSec: Float = 0f,
     var isLeader: Boolean = false,
     var isAlive: Boolean = true,
@@ -174,6 +209,45 @@ data class SnakeEntity(
     var bodyRadius: Float = ArenaConfig.BASE_BODY_RADIUS,
     val segments: MutableList<Vec2> = mutableListOf(),
     val pathHistory: PathRingBuffer = PathRingBuffer(),
+)
+
+enum class ArenaBoosterType(
+    val durationSec: Float,
+    val accentColor: Color,
+    val glowHighlightColor: Color,
+) {
+    MAGNET(
+        durationSec = ArenaConfig.MAGNET_BOOSTER_DURATION_SEC,
+        accentColor = Color(0xFF00F5D4),
+        glowHighlightColor = Color(0xFF99FFEE),
+    ),
+    SCORE_2X(
+        durationSec = ArenaConfig.SCORE_2X_DURATION_SEC,
+        accentColor = Color(0xFFFFD60A),
+        glowHighlightColor = Color(0xFFFFF399),
+    ),
+    FREE_TURBO(
+        durationSec = ArenaConfig.FREE_TURBO_DURATION_SEC,
+        accentColor = Color(0xFFFF4DA6),
+        glowHighlightColor = Color(0xFFFFB3DB),
+    ),
+}
+
+data class ArenaBoosterPickup(
+    val id: Int,
+    val type: ArenaBoosterType,
+    var x: Float,
+    var y: Float,
+    val radius: Float = ArenaConfig.BOOSTER_PICKUP_RADIUS,
+    val pulsePhase: Float = 0f,
+    var remainingLifeSec: Float = ArenaConfig.BOOSTER_LIFE_SEC,
+    var isCollected: Boolean = false,
+)
+
+data class ActiveBoosterState(
+    val type: ArenaBoosterType,
+    val remainingSeconds: Float,
+    val totalSeconds: Float,
 )
 
 data class CameraState(
@@ -233,6 +307,7 @@ data class ArenaHudSnapshot(
     val playerRankEntry: LeaderboardEntry? = null,
     val totalSnakesCount: Int = 1,
     val latestPlayerKill: KillFeedEvent? = null,
+    val activeBoosters: List<ActiveBoosterState> = emptyList(),
 )
 
 enum class DeathReason {
@@ -252,6 +327,14 @@ data class GameResult(
     val deathReason: DeathReason = DeathReason.ARENA_BOUNDARY,
     val killerName: String? = null,
     val earnedSparks: Int = 0,
+    val difficulty: BotDifficulty = BotDifficulty.MEDIUM,
+    val boostersCollected: Int = 0,
+    val lootOrbsEaten: Int = 0,
+    val boostSecondsUsed: Int = 0,
+    val collectedBoosterTypeNames: Set<String> = emptySet(),
+    val boostEliminationsCount: Int = 0,
+    val doubleKillCombosCount: Int = 0,
+    val pacifistSurvivalSeconds: Int = 0,
 )
 
 sealed interface GamePhase {

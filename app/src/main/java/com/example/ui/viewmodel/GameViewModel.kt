@@ -5,12 +5,16 @@ import androidx.compose.ui.graphics.Color
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.data.PersistenceManager
+import com.example.game.audio.SoundCue
+import com.example.game.audio.SoundManager
+import com.example.game.audio.SoundPlayer
 import com.example.game.economy.EconomyManager
 import com.example.game.economy.PurchaseValidationResult
 import com.example.game.engine.ArenaEngine
 import com.example.game.engine.EngineStepOutcome
 import com.example.game.model.ArenaHudSnapshot
 import com.example.game.model.BotDifficulty
+import com.example.game.model.ChallengeCatalog
 import com.example.game.model.EyeStyle
 import com.example.game.model.GamePhase
 import com.example.game.model.HubSection
@@ -19,11 +23,19 @@ import com.example.game.model.SnakeSkin
 import com.example.game.model.StoreCategory
 import com.example.game.model.TrailStyle
 import com.example.game.model.UiAccentPreset
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+
+enum class HapticCue {
+    LIGHT,
+    STRONG,
+}
 
 data class StoreValidationFeedback(
     val itemId: String,
@@ -39,6 +51,7 @@ data class GameUiState(
     val progress: PlayerProgress = PlayerProgress(),
     val selectedDifficulty: BotDifficulty = BotDifficulty.MEDIUM,
     val isDifficultyOverlayVisible: Boolean = false,
+    val isSettingsOverlayVisible: Boolean = false,
     val storeValidationFeedback: StoreValidationFeedback? = null,
     val hudSnapshot: ArenaHudSnapshot = ArenaHudSnapshot(),
 ) {
@@ -52,11 +65,16 @@ data class GameUiState(
 class GameViewModel(
     private val persistenceManager: PersistenceManager? = null,
     val economyManager: EconomyManager = EconomyManager(),
+    private val soundManager: SoundManager? = null,
+    private val soundPlayer: SoundPlayer? = soundManager,
 ) : ViewModel() {
     val engine: ArenaEngine = ArenaEngine()
 
     private val _uiState = MutableStateFlow(GameUiState())
     val uiState: StateFlow<GameUiState> = _uiState.asStateFlow()
+
+    private val _hapticEvents = MutableSharedFlow<HapticCue>(extraBufferCapacity = 16)
+    val hapticEvents: SharedFlow<HapticCue> = _hapticEvents.asSharedFlow()
 
     // Lightweight frame invalidation tick read inside Canvas draw scope to maintain 60 FPS
     // without recomposing the entire Compose hierarchy on every animation frame.
@@ -66,15 +84,65 @@ class GameViewModel(
     private var lastHudScore = 0
     private var isSecondFingerBoostHeld = false
     private var isIndicatorBoostHeld = false
+    private val soundCueBuffer = ArrayList<SoundCue>(8)
 
     init {
         if (persistenceManager != null) {
             viewModelScope.launch {
                 persistenceManager.progressFlow.collect { savedProgress ->
+                    soundManager?.setMuted(savedProgress.isSoundMuted)
                     _uiState.update { it.copy(progress = savedProgress) }
                 }
             }
         }
+    }
+
+    fun toggleSoundMuted() {
+        val nextMuted = !_uiState.value.progress.isSoundMuted
+        soundManager?.setMuted(nextMuted)
+        _uiState.update { state ->
+            state.copy(progress = state.progress.copy(isSoundMuted = nextMuted))
+        }
+        if (_uiState.value.progress.isHapticsEnabled) {
+            _hapticEvents.tryEmit(HapticCue.LIGHT)
+        }
+        persistenceManager?.let { pm ->
+            viewModelScope.launch { pm.setSoundMuted(nextMuted) }
+        }
+    }
+
+    fun toggleHapticsEnabled() {
+        val nextEnabled = !_uiState.value.progress.isHapticsEnabled
+        _uiState.update { state ->
+            state.copy(progress = state.progress.copy(isHapticsEnabled = nextEnabled))
+        }
+        if (nextEnabled) {
+            _hapticEvents.tryEmit(HapticCue.LIGHT)
+        }
+        persistenceManager?.let { pm ->
+            viewModelScope.launch { pm.setHapticsEnabled(nextEnabled) }
+        }
+    }
+
+    fun toggleWhiteHubTheme() {
+        val nextWhiteHub = !_uiState.value.progress.isWhiteHubEnabled
+        _uiState.update { state ->
+            state.copy(progress = state.progress.copy(isWhiteHubEnabled = nextWhiteHub))
+        }
+        if (_uiState.value.progress.isHapticsEnabled) {
+            _hapticEvents.tryEmit(HapticCue.LIGHT)
+        }
+        persistenceManager?.let { pm ->
+            viewModelScope.launch { pm.setWhiteHubEnabled(nextWhiteHub) }
+        }
+    }
+
+    fun openSettingsOverlay() {
+        _uiState.update { it.copy(isSettingsOverlayVisible = true) }
+    }
+
+    fun dismissSettingsOverlay() {
+        _uiState.update { it.copy(isSettingsOverlayVisible = false) }
     }
 
     fun selectHubSection(section: HubSection) {
@@ -251,6 +319,38 @@ class GameViewModel(
         }
     }
 
+    fun claimChallengeReward(challengeId: String) {
+        val challenge = ChallengeCatalog.findById(challengeId) ?: return
+        val currentProgress = _uiState.value.progress
+        val status = ChallengeCatalog.evaluateOne(challenge, currentProgress)
+        if (!status.isClaimable) return
+
+        if (currentProgress.isHapticsEnabled) {
+            _hapticEvents.tryEmit(HapticCue.LIGHT)
+        }
+
+        if (persistenceManager != null) {
+            viewModelScope.launch {
+                persistenceManager.claimChallengeReward(challengeId)
+            }
+        } else {
+            _uiState.update { state ->
+                val p = state.progress
+                if (ChallengeCatalog.evaluateOne(challenge, p).isClaimable) {
+                    state.copy(
+                        progress = p.copy(
+                            sparksBalance = p.sparksBalance + challenge.rewardSparks,
+                            totalSparksEarned = p.totalSparksEarned + challenge.rewardSparks,
+                            claimedChallengeIds = p.claimedChallengeIds + challenge.id,
+                        ),
+                    )
+                } else {
+                    state
+                }
+            }
+        }
+    }
+
     fun openDifficultySelector() {
         _uiState.update { it.copy(isDifficultyOverlayVisible = true) }
     }
@@ -292,6 +392,7 @@ class GameViewModel(
                 phase = GamePhase.Playing,
                 selectedDifficulty = difficulty,
                 isDifficultyOverlayVisible = false,
+                isSettingsOverlayVisible = false,
                 storeValidationFeedback = null,
                 hudSnapshot = engine.buildHudSnapshot(forceRefreshFoodBlips = true),
             )
@@ -306,6 +407,7 @@ class GameViewModel(
             it.copy(
                 phase = GamePhase.Lobby,
                 isDifficultyOverlayVisible = false,
+                isSettingsOverlayVisible = false,
             )
         }
     }
@@ -330,12 +432,14 @@ class GameViewModel(
 
     private fun syncBoostHeldState() {
         engine.setPlayerBoostHeld(isSecondFingerBoostHeld || isIndicatorBoostHeld)
+        flushEngineSoundCues()
         _uiState.update { it.copy(hudSnapshot = engine.buildHudSnapshot()) }
     }
 
     fun onToggleBoost() {
         if (_uiState.value.phase != GamePhase.Playing) return
         engine.togglePlayerBoost()
+        flushEngineSoundCues()
         _uiState.update { it.copy(hudSnapshot = engine.buildHudSnapshot()) }
     }
 
@@ -344,6 +448,7 @@ class GameViewModel(
 
         when (val outcome = engine.step(dtSeconds)) {
             EngineStepOutcome.Running -> {
+                flushEngineSoundCues()
                 frameTick.longValue += 1L
                 val currentScore = engine.playerSnake?.score ?: 0
                 hudRefreshCounter++
@@ -355,6 +460,7 @@ class GameViewModel(
             }
 
             is EngineStepOutcome.Ended -> {
+                flushEngineSoundCues()
                 val baseResult = outcome.result
                 val earnedSparks = economyManager.calculateMatchSparks(
                     result = baseResult,
@@ -387,6 +493,36 @@ class GameViewModel(
                                 totalEliminations = p.totalEliminations + result.eliminationsCount,
                                 totalFoodEaten = p.totalFoodEaten + result.foodEaten,
                                 bestRank = nextBestRank,
+                                bestSurvivalEasySec = if (result.difficulty == BotDifficulty.EASY) {
+                                    maxOf(p.bestSurvivalEasySec, result.survivedSeconds)
+                                } else {
+                                    p.bestSurvivalEasySec
+                                },
+                                bestSurvivalMediumSec = if (result.difficulty == BotDifficulty.MEDIUM) {
+                                    maxOf(p.bestSurvivalMediumSec, result.survivedSeconds)
+                                } else {
+                                    p.bestSurvivalMediumSec
+                                },
+                                bestSurvivalHardSec = if (result.difficulty == BotDifficulty.HARD) {
+                                    maxOf(p.bestSurvivalHardSec, result.survivedSeconds)
+                                } else {
+                                    p.bestSurvivalHardSec
+                                },
+                                bestPeakLength = maxOf(p.bestPeakLength, result.peakLength),
+                                bestMatchEliminations = maxOf(p.bestMatchEliminations, result.eliminationsCount),
+                                totalBoostersCollected = p.totalBoostersCollected + result.boostersCollected.coerceAtLeast(0),
+                                totalLootOrbsEaten = p.totalLootOrbsEaten + result.lootOrbsEaten.coerceAtLeast(0),
+                                totalBoostSecondsUsed = p.totalBoostSecondsUsed + result.boostSecondsUsed.coerceAtLeast(0),
+                                collectedBoosterTypes = p.collectedBoosterTypes + result.collectedBoosterTypeNames,
+                                bestPacifistSurvivalSec = maxOf(
+                                    p.bestPacifistSurvivalSec,
+                                    maxOf(
+                                        result.pacifistSurvivalSeconds,
+                                        if (result.eliminationsCount == 0) result.survivedSeconds else 0,
+                                    ),
+                                ),
+                                totalBoostEliminations = p.totalBoostEliminations + result.boostEliminationsCount.coerceAtLeast(0),
+                                totalDoubleKillCombos = p.totalDoubleKillCombos + result.doubleKillCombosCount.coerceAtLeast(0),
                             ),
                             hudSnapshot = engine.buildHudSnapshot(),
                         )
@@ -394,5 +530,36 @@ class GameViewModel(
                 }
             }
         }
+    }
+
+    private fun flushEngineSoundCues() {
+        engine.drainSoundCues(soundCueBuffer)
+        if (soundCueBuffer.isEmpty()) return
+        val progress = _uiState.value.progress
+        val muted = progress.isSoundMuted
+        val hapticsEnabled = progress.isHapticsEnabled
+        for (i in soundCueBuffer.indices) {
+            val cue = soundCueBuffer[i]
+            if (!muted) {
+                soundPlayer?.play(cue)
+            }
+            if (hapticsEnabled) {
+                val haptic = when (cue) {
+                    SoundCue.BOOSTER_COLLECT,
+                    SoundCue.BOOST_IGNITION,
+                    -> HapticCue.LIGHT
+                    SoundCue.ELIMINATION,
+                    SoundCue.GAME_OVER,
+                    -> HapticCue.STRONG
+                }
+                _hapticEvents.tryEmit(haptic)
+            }
+        }
+        soundCueBuffer.clear()
+    }
+
+    override fun onCleared() {
+        super.onCleared()
+        soundManager?.release()
     }
 }

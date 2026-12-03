@@ -104,6 +104,7 @@ enum class UiAccentPreset(
 enum class HubSection {
     PLAY,
     STORE,
+    CHALLENGES,
     CUSTOMIZE,
     RECORD,
 }
@@ -129,12 +130,35 @@ data class PlayerProgress(
     val totalEliminations: Int = 0,
     val totalFoodEaten: Int = 0,
     val bestRank: Int = 0,
+    val bestSurvivalEasySec: Int = 0,
+    val bestSurvivalMediumSec: Int = 0,
+    val bestSurvivalHardSec: Int = 0,
+    val bestPeakLength: Int = 0,
+    val bestMatchEliminations: Int = 0,
+    val totalBoostersCollected: Int = 0,
+    val totalLootOrbsEaten: Int = 0,
+    val totalBoostSecondsUsed: Int = 0,
+    val collectedBoosterTypes: Set<String> = emptySet(),
+    val bestPacifistSurvivalSec: Int = 0,
+    val totalBoostEliminations: Int = 0,
+    val totalDoubleKillCombos: Int = 0,
+    val claimedChallengeIds: Set<String> = emptySet(),
+    val isSoundMuted: Boolean = false,
+    val isHapticsEnabled: Boolean = true,
+    val isWhiteHubEnabled: Boolean = false,
 ) {
     val equippedSkin: SnakeSkin get() = SnakeSkins.byId(equippedSkinId)
     val equippedTrail: TrailStyle get() = TrailStyle.byId(equippedTrailId)
     val equippedEye: EyeStyle get() = EyeStyle.byId(equippedEyeId)
     val accentPreset: UiAccentPreset get() = UiAccentPreset.byId(accentPresetId)
     val coordinatedAccentColor: Color get() = accentPreset.resolveColor(equippedSkin)
+
+    val allModesThirtySecCount: Int
+        get() = listOf(
+            bestSurvivalEasySec >= 30,
+            bestSurvivalMediumSec >= 30,
+            bestSurvivalHardSec >= 30,
+        ).count { it }
 
     val totalCatalogItemsCount: Int
         get() = SnakeSkins.all.size + TrailStyle.entries.size + EyeStyle.entries.size
@@ -144,6 +168,21 @@ data class PlayerProgress(
 
     val nonStarterUnlockedCount: Int
         get() = (totalUnlockedItemsCount - 3).coerceAtLeast(0)
+
+    val isFirstBloodUnlocked: Boolean get() = totalEliminations >= 5
+    val isHighRollerUnlocked: Boolean get() = bestScore >= 1500
+    val isCollectorUnlocked: Boolean get() = nonStarterUnlockedCount >= 4
+    val isVeteranUnlocked: Boolean get() = totalMatches >= 5
+
+    val totalAchievementsCount: Int get() = 4
+
+    val unlockedAchievementsCount: Int
+        get() = listOf(
+            isFirstBloodUnlocked,
+            isHighRollerUnlocked,
+            isCollectorUnlocked,
+            isVeteranUnlocked,
+        ).count { it }
 }
 
 object SparksEconomy {

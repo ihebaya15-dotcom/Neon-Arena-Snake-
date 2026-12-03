@@ -13,8 +13,11 @@ import androidx.compose.animation.scaleIn
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.lifecycle.ViewModelProvider.AndroidViewModelFactory.Companion.APPLICATION_KEY
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -22,16 +25,19 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import com.example.data.PersistenceManager
+import com.example.game.audio.SoundManager
 import com.example.game.economy.EconomyManager
 import com.example.game.model.GamePhase
 import com.example.game.model.HubSection
 import com.example.game.model.PlayerProgress
 import com.example.game.model.StoreCategory
 import com.example.ui.components.DifficultySelectionOverlay
+import com.example.ui.components.SettingsOverlay
 import com.example.ui.screens.GameScreen
 import com.example.ui.screens.NeonHubScreen
 import com.example.ui.theme.NeonSnakeTheme
 import com.example.ui.viewmodel.GameViewModel
+import com.example.ui.viewmodel.HapticCue
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -51,19 +57,51 @@ class MainActivity : ComponentActivity() {
                         GameViewModel(
                             persistenceManager = PersistenceManager(app, economyManager),
                             economyManager = economyManager,
+                            soundManager = SoundManager(app),
                         )
                     }
                 },
             )
             val uiState by gameViewModel.uiState.collectAsStateWithLifecycle()
+            val hapticFeedback = LocalHapticFeedback.current
+            val isLobby = uiState.phase is GamePhase.Lobby
+            val isWhiteHubActive = isLobby && uiState.progress.isWhiteHubEnabled
 
-            NeonSnakeTheme(primaryAccent = uiState.coordinatedAccentColor) {
+            LaunchedEffect(isWhiteHubActive) {
+                val barStyle = if (isWhiteHubActive) {
+                    SystemBarStyle.light(
+                        scrim = android.graphics.Color.TRANSPARENT,
+                        darkScrim = android.graphics.Color.TRANSPARENT,
+                    )
+                } else {
+                    SystemBarStyle.dark(android.graphics.Color.TRANSPARENT)
+                }
+                enableEdgeToEdge(
+                    statusBarStyle = barStyle,
+                    navigationBarStyle = barStyle,
+                )
+            }
+
+            LaunchedEffect(gameViewModel) {
+                gameViewModel.hapticEvents.collect { cue ->
+                    val type = when (cue) {
+                        HapticCue.LIGHT -> HapticFeedbackType.TextHandleMove
+                        HapticCue.STRONG -> HapticFeedbackType.LongPress
+                    }
+                    hapticFeedback.performHapticFeedback(type)
+                }
+            }
+
+            NeonSnakeTheme(
+                primaryAccent = uiState.coordinatedAccentColor,
+                isWhiteHub = isWhiteHubActive,
+            ) {
                 Crossfade(
-                    targetState = uiState.phase is GamePhase.Lobby,
+                    targetState = isLobby,
                     label = "root_screen_transition",
                     modifier = Modifier.fillMaxSize(),
-                ) { isLobby ->
-                    if (isLobby) {
+                ) { showLobby ->
+                    if (showLobby) {
                         Box(modifier = Modifier.fillMaxSize()) {
                             NeonHubScreen(
                                 activeSection = uiState.activeHubSection,
@@ -80,6 +118,8 @@ class MainActivity : ComponentActivity() {
                                 onPurchaseOrEquipTrail = gameViewModel::purchaseOrEquipTrail,
                                 onPurchaseOrEquipEye = gameViewModel::purchaseOrEquipEye,
                                 onDismissStoreValidationFeedback = gameViewModel::dismissStoreValidationFeedback,
+                                onClaimChallenge = gameViewModel::claimChallengeReward,
+                                onOpenSettings = gameViewModel::openSettingsOverlay,
                                 onStartGame = gameViewModel::openDifficultySelector,
                             )
                             AnimatedVisibility(
@@ -92,6 +132,23 @@ class MainActivity : ComponentActivity() {
                                     onSelectDifficulty = gameViewModel::selectDifficulty,
                                     onConfirmStart = gameViewModel::confirmDifficultyAndStart,
                                     onDismiss = gameViewModel::dismissDifficultySelector,
+                                )
+                            }
+                            AnimatedVisibility(
+                                visible = uiState.isSettingsOverlayVisible,
+                                enter = fadeIn() + scaleIn(initialScale = 0.94f),
+                                exit = fadeOut(),
+                            ) {
+                                SettingsOverlay(
+                                    isSoundEnabled = !uiState.progress.isSoundMuted,
+                                    isHapticsEnabled = uiState.progress.isHapticsEnabled,
+                                    isWhiteHubEnabled = uiState.progress.isWhiteHubEnabled,
+                                    accentColor = uiState.coordinatedAccentColor,
+                                    secondaryAccentColor = uiState.selectedSkin.secondaryColor,
+                                    onToggleSound = gameViewModel::toggleSoundMuted,
+                                    onToggleHaptics = gameViewModel::toggleHapticsEnabled,
+                                    onToggleWhiteHub = gameViewModel::toggleWhiteHubTheme,
+                                    onDismiss = gameViewModel::dismissSettingsOverlay,
                                 )
                             }
                         }
@@ -126,6 +183,8 @@ fun NeonSnakeAppPreview() {
             onPurchaseOrEquipTrail = {},
             onPurchaseOrEquipEye = {},
             onDismissStoreValidationFeedback = {},
+            onClaimChallenge = {},
+            onOpenSettings = {},
             onStartGame = {},
         )
     }

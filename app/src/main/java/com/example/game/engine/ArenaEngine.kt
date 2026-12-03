@@ -1,5 +1,9 @@
 package com.example.game.engine
 
+import com.example.game.audio.SoundCue
+import com.example.game.model.ActiveBoosterState
+import com.example.game.model.ArenaBoosterPickup
+import com.example.game.model.ArenaBoosterType
 import com.example.game.model.ArenaConfig
 import com.example.game.model.ArenaHudSnapshot
 import com.example.game.model.BotDifficulty
@@ -20,6 +24,7 @@ import com.example.game.model.SnakeSkin
 import com.example.game.model.SnakeSkins
 import com.example.game.model.TrailStyle
 import com.example.game.model.Vec2
+import java.util.EnumMap
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.cos
@@ -52,11 +57,22 @@ class ArenaEngine(
     private val _particles = mutableListOf<DeathBurstParticle>()
     val particles: List<DeathBurstParticle> get() = _particles
 
+    val sparkParticleSystem: NeonParticleSystem = NeonParticleSystem()
+
+    private val _boosters = mutableListOf<ArenaBoosterPickup>()
+    val boosters: List<ArenaBoosterPickup> get() = _boosters
+
+    private val activeBoosterTimers = EnumMap<ArenaBoosterType, Float>(ArenaBoosterType::class.java)
+    private var nextBoosterId: Int = 1
+    private var boosterRespawnTimerSec: Float = 0f
+
     private val controllers = mutableMapOf<String, SnakeController>()
     private val botSlotById = mutableMapOf<String, Int>()
     private val nearbyFoodQueryBuffer = ArrayList<FoodOrb>(32)
     private val eliminationsBuffer = ArrayList<EliminationRecord>(8)
     private val sortedLeaderboardBuffer = ArrayList<SnakeEntity>(24)
+    private val pendingSoundCues = ArrayList<SoundCue>(8)
+    private var wasPlayerBoostingLastFrame: Boolean = false
 
     val playerController = HumanJoystickController()
     val camera = CameraState()
@@ -81,6 +97,14 @@ class ArenaEngine(
     private var latestPlayerKill: KillFeedEvent? = null
     private var killBannerTimerSec: Float = 0f
     private var nextKillEventId: Long = 1L
+    private var sessionBoostersCollected: Int = 0
+    private var sessionLootOrbsEaten: Int = 0
+    private var sessionBoostSecondsAccumulator: Float = 0f
+    private val sessionCollectedBoosterTypes = mutableSetOf<String>()
+    private var sessionBoostEliminationsCount: Int = 0
+    private var sessionDoubleKillCombosCount: Int = 0
+    private var lastPlayerEliminationWorldTimeSec: Float = -999f
+    private var sessionPacifistSeconds: Float = 0f
     private var botsEnabled: Boolean = true
     var currentDifficulty: BotDifficulty = BotDifficulty.MEDIUM
         private set
@@ -104,10 +128,24 @@ class ArenaEngine(
         boostBlockedWarningTimerSec = 0f
         latestPlayerKill = null
         killBannerTimerSec = 0f
+        sessionBoostersCollected = 0
+        sessionLootOrbsEaten = 0
+        sessionBoostSecondsAccumulator = 0f
+        sessionCollectedBoosterTypes.clear()
+        sessionBoostEliminationsCount = 0
+        sessionDoubleKillCombosCount = 0
+        lastPlayerEliminationWorldTimeSec = -999f
+        sessionPacifistSeconds = 0f
+        boosterRespawnTimerSec = 0f
+        activeBoosterTimers.clear()
+        pendingSoundCues.clear()
+        wasPlayerBoostingLastFrame = false
         playerController.reset()
 
         _snakes.clear()
         _particles.clear()
+        sparkParticleSystem.clear()
+        _boosters.clear()
         controllers.clear()
         botSlotById.clear()
 
@@ -170,6 +208,9 @@ class ArenaEngine(
         }
 
         foodSpawner.populateInitialFood(_foodOrbs)
+        if (spawnBots) {
+            populateInitialBoosters(player.headX, player.headY)
+        }
         spatialGrid.rebuildFoodGrid(_foodOrbs)
         spatialGrid.rebuildSnakeGrid(_snakes)
         refreshLeaderboardAndBlips()
@@ -177,6 +218,31 @@ class ArenaEngine(
         foodBlipRefreshCounter = 0
         leaderboardRefreshCounter = 0
         cameraController.snapTo(camera, player)
+    }
+
+    fun hasPlayerBooster(type: ArenaBoosterType): Boolean =
+        (activeBoosterTimers[type] ?: 0f) > 0f
+
+    fun spawnBoosterPickup(type: ArenaBoosterType, x: Float, y: Float): ArenaBoosterPickup {
+        val pickup = ArenaBoosterPickup(
+            id = nextBoosterId++,
+            type = type,
+            x = x.coerceIn(ArenaConfig.FOOD_SPAWN_MARGIN, arenaWidth - ArenaConfig.FOOD_SPAWN_MARGIN),
+            y = y.coerceIn(ArenaConfig.FOOD_SPAWN_MARGIN, arenaHeight - ArenaConfig.FOOD_SPAWN_MARGIN),
+            pulsePhase = Random.nextFloat() * (2f * PI.toFloat()),
+        )
+        _boosters.add(pickup)
+        return pickup
+    }
+
+    fun clearBoosters() {
+        _boosters.clear()
+        activeBoosterTimers.clear()
+        sparkParticleSystem.clear()
+        playerSnake?.let {
+            it.isMagnetBoosterActive = false
+            it.isFreeTurboActive = false
+        }
     }
 
     /**
@@ -210,8 +276,12 @@ class ArenaEngine(
         }
 
         updateParticles(dt)
+        sparkParticleSystem.update(dt)
+        updateActiveBoosterTimers(dt)
 
         val player = playerSnake ?: return EngineStepOutcome.Running
+        player.isMagnetBoosterActive = hasPlayerBooster(ArenaBoosterType.MAGNET)
+        player.isFreeTurboActive = hasPlayerBooster(ArenaBoosterType.FREE_TURBO)
 
         // 1. Sample controls and advance all active snakes
         var i = 0
@@ -229,11 +299,21 @@ class ArenaEngine(
                 val input = controller.sampleInput(snake, this, dt)
                 updateSnakeMovement(snake, input, dt)
             }
+            if (snake.isPlayer) {
+                if (snake.isBoosting) {
+                    sessionBoostSecondsAccumulator += dt
+                }
+                if (snake.eliminationsCount == 0) {
+                    sessionPacifistSeconds = elapsedPlaySeconds
+                }
+            }
 
             if (isOutsideArena(snake)) {
                 if (snake.isPlayer) {
                     snake.isAlive = false
+                    wasPlayerBoostingLastFrame = false
                     spawnDeathParticles(snake)
+                    pendingSoundCues.add(SoundCue.GAME_OVER)
                     return EngineStepOutcome.Ended(
                         buildGameResult(
                             player = snake,
@@ -249,6 +329,9 @@ class ArenaEngine(
                     )
                 }
             } else {
+                if (snake.isPlayer) {
+                    collectPlayerBoosters(snake)
+                }
                 updateFoodInteractions(snake, dt)
             }
             i++
@@ -269,8 +352,10 @@ class ArenaEngine(
 
             if (victim.isPlayer) {
                 victim.isAlive = false
+                wasPlayerBoostingLastFrame = false
                 convertBodyToLoot(victim)
                 spawnDeathParticles(victim)
+                pendingSoundCues.add(SoundCue.GAME_OVER)
                 return EngineStepOutcome.Ended(
                     buildGameResult(
                         player = victim,
@@ -309,6 +394,7 @@ class ArenaEngine(
         }
 
         foodSpawner.ensureNaturalFoodCount(_foodOrbs)
+        updateArenaBoosterPickups(player, dt)
         spatialGrid.rebuildFoodGrid(_foodOrbs)
         spatialGrid.rebuildSnakeGrid(_snakes)
 
@@ -319,24 +405,41 @@ class ArenaEngine(
         }
 
         cameraController.update(camera, player, dt)
+        if (player.isBoosting && !wasPlayerBoostingLastFrame) {
+            pendingSoundCues.add(SoundCue.BOOST_IGNITION)
+        }
+        wasPlayerBoostingLastFrame = player.isBoosting
         return EngineStepOutcome.Running
+    }
+
+    fun drainSoundCues(outCues: MutableList<SoundCue>) {
+        if (pendingSoundCues.isEmpty()) return
+        outCues.addAll(pendingSoundCues)
+        pendingSoundCues.clear()
     }
 
     fun setPlayerBoostHeld(held: Boolean): Boolean {
         val player = playerSnake ?: return false
+        val hasFreeTurbo = hasPlayerBooster(ArenaBoosterType.FREE_TURBO)
         if (held) {
-            if (player.targetLength <= ArenaConfig.MIN_BOOST_SEGMENT_COUNT + 0.25f) {
+            if (!hasFreeTurbo && player.targetLength <= ArenaConfig.MIN_BOOST_SEGMENT_COUNT + 0.25f) {
                 boostBlockedWarningTimerSec = 1.1f
                 playerController.setBoostEnabled(false)
                 player.isBoosting = false
+                wasPlayerBoostingLastFrame = false
                 return false
             }
             playerController.setBoostEnabled(true)
             player.isBoosting = true
+            if (!wasPlayerBoostingLastFrame) {
+                pendingSoundCues.add(SoundCue.BOOST_IGNITION)
+                wasPlayerBoostingLastFrame = true
+            }
             return true
         } else {
             playerController.setBoostEnabled(false)
-            player.isBoosting = false
+            player.isBoosting = hasFreeTurbo
+            wasPlayerBoostingLastFrame = hasFreeTurbo
             return false
         }
     }
@@ -351,7 +454,8 @@ class ArenaEngine(
         if (player == null) {
             return ArenaHudSnapshot(bestScore = sessionBestScore)
         }
-        val canBoost = player.targetLength > ArenaConfig.MIN_BOOST_SEGMENT_COUNT + 0.25f
+        val canBoost = player.targetLength > ArenaConfig.MIN_BOOST_SEGMENT_COUNT + 0.25f ||
+            hasPlayerBooster(ArenaBoosterType.FREE_TURBO)
 
         foodBlipRefreshCounter++
         if (forceRefreshFoodBlips || cachedFoodBlips.isEmpty() || foodBlipRefreshCounter >= 8) {
@@ -361,6 +465,19 @@ class ArenaEngine(
 
         if (forceRefreshFoodBlips) {
             refreshLeaderboardAndBlips()
+        }
+
+        val boosterStates = ArenaBoosterType.entries.mapNotNull { type ->
+            val remaining = activeBoosterTimers[type] ?: 0f
+            if (remaining > 0f) {
+                ActiveBoosterState(
+                    type = type,
+                    remainingSeconds = remaining,
+                    totalSeconds = type.durationSec,
+                )
+            } else {
+                null
+            }
         }
 
         return ArenaHudSnapshot(
@@ -386,6 +503,7 @@ class ArenaEngine(
             playerRankEntry = cachedPlayerRankEntry,
             totalSnakesCount = _snakes.size,
             latestPlayerKill = latestPlayerKill,
+            activeBoosters = boosterStates,
         )
     }
 
@@ -399,15 +517,34 @@ class ArenaEngine(
         spawnDeathParticles(victim)
 
         if (killer != null && killer.isAlive) {
+            if (killer.isPlayer) {
+                if (killer.eliminationsCount == 0) {
+                    sessionPacifistSeconds = elapsedPlaySeconds
+                }
+                if (killer.isBoosting) {
+                    sessionBoostEliminationsCount += 1
+                }
+                if (lastPlayerEliminationWorldTimeSec >= 0f &&
+                    (worldTimeSeconds - lastPlayerEliminationWorldTimeSec) <= 12f
+                ) {
+                    sessionDoubleKillCombosCount += 1
+                    lastPlayerEliminationWorldTimeSec = -999f
+                } else {
+                    lastPlayerEliminationWorldTimeSec = worldTimeSeconds
+                }
+            }
             killer.eliminationsCount += 1
-            killer.score += ArenaConfig.ELIMINATION_BONUS_POINTS
+            val scoreMultiplier = if (killer.isPlayer && hasPlayerBooster(ArenaBoosterType.SCORE_2X)) 2 else 1
+            val bonusPoints = ArenaConfig.ELIMINATION_BONUS_POINTS * scoreMultiplier
+            killer.score += bonusPoints
             if (killer.isPlayer) {
                 latestPlayerKill = KillFeedEvent(
                     id = nextKillEventId++,
                     victimName = victim.displayName,
-                    rewardPoints = ArenaConfig.ELIMINATION_BONUS_POINTS,
+                    rewardPoints = bonusPoints,
                 )
                 killBannerTimerSec = 2.4f
+                pendingSoundCues.add(SoundCue.ELIMINATION)
             }
         }
 
@@ -558,6 +695,14 @@ class ArenaEngine(
             isNewBest = player.score > sessionBestScore,
             deathReason = reason,
             killerName = killerName,
+            difficulty = currentDifficulty,
+            boostersCollected = sessionBoostersCollected,
+            lootOrbsEaten = sessionLootOrbsEaten,
+            boostSecondsUsed = sessionBoostSecondsAccumulator.toInt(),
+            collectedBoosterTypeNames = sessionCollectedBoosterTypes.toSet(),
+            boostEliminationsCount = sessionBoostEliminationsCount,
+            doubleKillCombosCount = sessionDoubleKillCombosCount,
+            pacifistSurvivalSeconds = sessionPacifistSeconds.toInt(),
         )
     }
 
@@ -601,7 +746,10 @@ class ArenaEngine(
         }
 
         var boostingNow = false
-        if (input.isBoostActive) {
+        val hasFreeTurbo = snake.isPlayer && hasPlayerBooster(ArenaBoosterType.FREE_TURBO)
+        if (hasFreeTurbo) {
+            boostingNow = true
+        } else if (input.isBoostActive) {
             if (snake.targetLength > ArenaConfig.MIN_BOOST_SEGMENT_COUNT.toFloat()) {
                 boostingNow = true
                 snake.targetLength = (snake.targetLength - ArenaConfig.BOOST_LENGTH_DRAIN_PER_SEC * dt)
@@ -738,9 +886,14 @@ class ArenaEngine(
     }
 
     private fun updateFoodInteractions(snake: SnakeEntity, dt: Float) {
-        val magnetRadius = ArenaConfig.FOOD_MAGNET_RADIUS + (snake.headRadius - ArenaConfig.BASE_HEAD_RADIUS)
+        val hasMagnet = snake.isPlayer && hasPlayerBooster(ArenaBoosterType.MAGNET)
+        val hasScore2x = snake.isPlayer && hasPlayerBooster(ArenaBoosterType.SCORE_2X)
+
+        val baseMagnet = if (hasMagnet) ArenaConfig.MAGNET_BOOSTER_RADIUS else ArenaConfig.FOOD_MAGNET_RADIUS
+        val magnetRadius = baseMagnet + (snake.headRadius - ArenaConfig.BASE_HEAD_RADIUS)
         val eatRadius = ArenaConfig.FOOD_EAT_RADIUS + (snake.headRadius - ArenaConfig.BASE_HEAD_RADIUS)
-        val pullSpeed = 420f * dt
+        val pullSpeed = (if (hasMagnet) ArenaConfig.MAGNET_BOOSTER_PULL_SPEED else 420f) * dt
+        val scoreMultiplier = if (hasScore2x) 2 else 1
 
         spatialGrid.queryFoodInRadius(
             centerX = snake.headX,
@@ -759,9 +912,12 @@ class ArenaEngine(
             val effectiveEatRadius = eatRadius + orb.radius * 0.35f
 
             if (distSq <= effectiveEatRadius * effectiveEatRadius) {
-                snake.score += orb.points
+                snake.score += orb.points * scoreMultiplier
                 snake.targetLength += orb.growthValue
                 snake.foodEatenCount += 1
+                if (snake.isPlayer && orb.isLootDrop) {
+                    sessionLootOrbsEaten += 1
+                }
                 orb.isConsumed = true
             } else if (distSq <= magnetRadius * magnetRadius) {
                 val dist = hypot(dx, dy)
@@ -770,6 +926,108 @@ class ArenaEngine(
                     orb.x += (dx / dist) * step
                     orb.y += (dy / dist) * step
                 }
+            }
+        }
+    }
+
+    private fun populateInitialBoosters(playerX: Float, playerY: Float) {
+        val types = ArenaBoosterType.entries
+        repeat(ArenaConfig.TARGET_BOOSTER_COUNT) { idx ->
+            spawnRandomBoosterAwayFrom(types[idx % types.size], playerX, playerY)
+        }
+    }
+
+    private fun spawnRandomBoosterAwayFrom(
+        type: ArenaBoosterType,
+        avoidX: Float,
+        avoidY: Float,
+    ) {
+        val margin = 280f
+        var x = margin + Random.nextFloat() * (arenaWidth - margin * 2f)
+        var y = margin + Random.nextFloat() * (arenaHeight - margin * 2f)
+        repeat(6) {
+            val dx = x - avoidX
+            val dy = y - avoidY
+            if (dx * dx + dy * dy >= 300f * 300f) return@repeat
+            x = margin + Random.nextFloat() * (arenaWidth - margin * 2f)
+            y = margin + Random.nextFloat() * (arenaHeight - margin * 2f)
+        }
+        spawnBoosterPickup(type = type, x = x, y = y)
+    }
+
+    private fun updateActiveBoosterTimers(dt: Float) {
+        val iterator = activeBoosterTimers.entries.iterator()
+        while (iterator.hasNext()) {
+            val entry = iterator.next()
+            val nextRemaining = entry.value - dt
+            if (nextRemaining <= 0f) {
+                iterator.remove()
+            } else {
+                entry.setValue(nextRemaining)
+            }
+        }
+    }
+
+    private fun collectPlayerBoosters(player: SnakeEntity) {
+        for (i in _boosters.indices) {
+            val booster = _boosters[i]
+            if (booster.isCollected) continue
+            val dx = player.headX - booster.x
+            val dy = player.headY - booster.y
+            val pickupRange = player.headRadius + booster.radius + 10f
+            if (dx * dx + dy * dy <= pickupRange * pickupRange) {
+                booster.isCollected = true
+                sessionBoostersCollected += 1
+                sessionCollectedBoosterTypes.add(booster.type.name)
+                activeBoosterTimers[booster.type] = booster.type.durationSec
+                pendingSoundCues.add(SoundCue.BOOSTER_COLLECT)
+                if (booster.type == ArenaBoosterType.MAGNET) {
+                    player.isMagnetBoosterActive = true
+                } else if (booster.type == ArenaBoosterType.FREE_TURBO) {
+                    player.isFreeTurboActive = true
+                    player.isBoosting = true
+                    if (!wasPlayerBoostingLastFrame) {
+                        pendingSoundCues.add(SoundCue.BOOST_IGNITION)
+                        wasPlayerBoostingLastFrame = true
+                    }
+                }
+                spawnBoosterPickupParticles(booster, player)
+            }
+        }
+    }
+
+    private fun spawnBoosterPickupParticles(
+        booster: ArenaBoosterPickup,
+        collector: SnakeEntity,
+    ) {
+        sparkParticleSystem.emitBoosterSparks(
+            x = booster.x,
+            y = booster.y,
+            accentColor = booster.type.accentColor,
+            highlightColor = booster.type.glowHighlightColor,
+            baseRadius = booster.radius,
+            collectorAngleRadians = collector.angleRadians,
+        )
+    }
+
+    private fun updateArenaBoosterPickups(player: SnakeEntity, dt: Float) {
+        var idx = _boosters.lastIndex
+        while (idx >= 0) {
+            val booster = _boosters[idx]
+            booster.remainingLifeSec -= dt
+            if (booster.isCollected || booster.remainingLifeSec <= 0f) {
+                _boosters.removeAt(idx)
+            }
+            idx--
+        }
+
+        if (botsEnabled && _boosters.size < ArenaConfig.TARGET_BOOSTER_COUNT) {
+            boosterRespawnTimerSec += dt
+            if (boosterRespawnTimerSec >= ArenaConfig.BOOSTER_RESPAWN_COOLDOWN_SEC) {
+                boosterRespawnTimerSec = 0f
+                val types = ArenaBoosterType.entries
+                val nextType = types[Random.nextInt(types.size)]
+                spawnRandomBoosterAwayFrom(nextType, player.headX, player.headY)
             }
         }
     }

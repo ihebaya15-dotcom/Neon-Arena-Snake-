@@ -3,6 +3,7 @@ package com.example.data
 import android.content.Context
 import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
+import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.emptyPreferences
 import androidx.datastore.preferences.core.intPreferencesKey
@@ -11,6 +12,8 @@ import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.example.game.economy.EconomyManager
 import com.example.game.economy.PurchaseValidationResult
+import com.example.game.model.BotDifficulty
+import com.example.game.model.ChallengeCatalog
 import com.example.game.model.EyeStyle
 import com.example.game.model.GameResult
 import com.example.game.model.PlayerProgress
@@ -115,6 +118,24 @@ class PersistenceManager(
         }
     }
 
+    suspend fun setSoundMuted(muted: Boolean) {
+        dataStore.edit { prefs ->
+            prefs[KEY_SOUND_MUTED] = muted
+        }
+    }
+
+    suspend fun setHapticsEnabled(enabled: Boolean) {
+        dataStore.edit { prefs ->
+            prefs[KEY_HAPTICS_ENABLED] = enabled
+        }
+    }
+
+    suspend fun setWhiteHubEnabled(enabled: Boolean) {
+        dataStore.edit { prefs ->
+            prefs[KEY_WHITE_HUB_ENABLED] = enabled
+        }
+    }
+
     suspend fun purchaseSkin(skin: SnakeSkin): PurchaseValidationResult {
         var result: PurchaseValidationResult = PurchaseValidationResult.InvalidCost(skin.id, skin.priceSparks)
         dataStore.edit { prefs ->
@@ -209,6 +230,20 @@ class PersistenceManager(
             val prevKills = prefs[KEY_TOTAL_ELIMINATIONS] ?: 0
             val prevFood = prefs[KEY_TOTAL_FOOD_EATEN] ?: 0
             val prevRank = prefs[KEY_BEST_RANK] ?: 0
+            val prevPeakLength = prefs[KEY_BEST_PEAK_LENGTH] ?: 0
+            val prevMatchKills = prefs[KEY_BEST_MATCH_KILLS] ?: 0
+            val prevBoosters = prefs[KEY_TOTAL_BOOSTERS] ?: 0
+            val prevLootOrbs = prefs[KEY_TOTAL_LOOT_ORBS] ?: 0
+            val prevBoostSec = prefs[KEY_TOTAL_BOOST_SECONDS] ?: 0
+            val prevBoosterTypes = prefs[KEY_COLLECTED_BOOSTER_TYPES] ?: emptySet()
+            val prevPacifist = prefs[KEY_BEST_PACIFIST_SURVIVAL] ?: 0
+            val prevBoostKills = prefs[KEY_TOTAL_BOOST_ELIMINATIONS] ?: 0
+            val prevDoubleKills = prefs[KEY_TOTAL_DOUBLE_KILL_COMBOS] ?: 0
+
+            val matchPacifistSec = maxOf(
+                result.pacifistSurvivalSeconds,
+                if (result.eliminationsCount == 0) result.survivedSeconds else 0,
+            )
 
             prefs[KEY_SPARKS_BALANCE] = prevBalance + safeEarned
             prefs[KEY_TOTAL_SPARKS_EARNED] = prevTotalEarned + safeEarned
@@ -217,7 +252,50 @@ class PersistenceManager(
             prefs[KEY_TOTAL_ELIMINATIONS] = prevKills + result.eliminationsCount
             prefs[KEY_TOTAL_FOOD_EATEN] = prevFood + result.foodEaten
             prefs[KEY_BEST_RANK] = if (prevRank == 0) result.bestRank else minOf(prevRank, result.bestRank)
+            prefs[KEY_BEST_PEAK_LENGTH] = maxOf(prevPeakLength, result.peakLength)
+            prefs[KEY_BEST_MATCH_KILLS] = maxOf(prevMatchKills, result.eliminationsCount)
+            prefs[KEY_TOTAL_BOOSTERS] = prevBoosters + result.boostersCollected.coerceAtLeast(0)
+            prefs[KEY_TOTAL_LOOT_ORBS] = prevLootOrbs + result.lootOrbsEaten.coerceAtLeast(0)
+            prefs[KEY_TOTAL_BOOST_SECONDS] = prevBoostSec + result.boostSecondsUsed.coerceAtLeast(0)
+            prefs[KEY_COLLECTED_BOOSTER_TYPES] = prevBoosterTypes + result.collectedBoosterTypeNames
+            prefs[KEY_BEST_PACIFIST_SURVIVAL] = maxOf(prevPacifist, matchPacifistSec)
+            prefs[KEY_TOTAL_BOOST_ELIMINATIONS] = prevBoostKills + result.boostEliminationsCount.coerceAtLeast(0)
+            prefs[KEY_TOTAL_DOUBLE_KILL_COMBOS] = prevDoubleKills + result.doubleKillCombosCount.coerceAtLeast(0)
+
+            when (result.difficulty) {
+                BotDifficulty.EASY -> {
+                    val prevEasy = prefs[KEY_BEST_SURVIVAL_EASY] ?: 0
+                    prefs[KEY_BEST_SURVIVAL_EASY] = maxOf(prevEasy, result.survivedSeconds)
+                }
+                BotDifficulty.MEDIUM -> {
+                    val prevMedium = prefs[KEY_BEST_SURVIVAL_MEDIUM] ?: 0
+                    prefs[KEY_BEST_SURVIVAL_MEDIUM] = maxOf(prevMedium, result.survivedSeconds)
+                }
+                BotDifficulty.HARD -> {
+                    val prevHard = prefs[KEY_BEST_SURVIVAL_HARD] ?: 0
+                    prefs[KEY_BEST_SURVIVAL_HARD] = maxOf(prevHard, result.survivedSeconds)
+                }
+            }
         }
+    }
+
+    suspend fun claimChallengeReward(challengeId: String): Int {
+        val challenge = ChallengeCatalog.findById(challengeId) ?: return 0
+        var awardedSparks = 0
+        dataStore.edit { prefs ->
+            val currentProgress = mapPreferencesToProgress(prefs)
+            val status = ChallengeCatalog.evaluateOne(challenge, currentProgress)
+            if (status.isClaimable) {
+                val prevBalance = prefs[KEY_SPARKS_BALANCE] ?: SparksEconomy.INITIAL_STARTER_SPARKS
+                val prevTotalEarned = prefs[KEY_TOTAL_SPARKS_EARNED] ?: SparksEconomy.INITIAL_STARTER_SPARKS
+                val prevClaimed = prefs[KEY_CLAIMED_CHALLENGES] ?: emptySet()
+                prefs[KEY_SPARKS_BALANCE] = prevBalance + challenge.rewardSparks
+                prefs[KEY_TOTAL_SPARKS_EARNED] = prevTotalEarned + challenge.rewardSparks
+                prefs[KEY_CLAIMED_CHALLENGES] = prevClaimed + challenge.id
+                awardedSparks = challenge.rewardSparks
+            }
+        }
+        return awardedSparks
     }
 
     suspend fun clearAll() {
@@ -248,6 +326,22 @@ class PersistenceManager(
             totalEliminations = prefs[KEY_TOTAL_ELIMINATIONS] ?: 0,
             totalFoodEaten = prefs[KEY_TOTAL_FOOD_EATEN] ?: 0,
             bestRank = prefs[KEY_BEST_RANK] ?: 0,
+            bestSurvivalEasySec = prefs[KEY_BEST_SURVIVAL_EASY] ?: 0,
+            bestSurvivalMediumSec = prefs[KEY_BEST_SURVIVAL_MEDIUM] ?: 0,
+            bestSurvivalHardSec = prefs[KEY_BEST_SURVIVAL_HARD] ?: 0,
+            bestPeakLength = prefs[KEY_BEST_PEAK_LENGTH] ?: 0,
+            bestMatchEliminations = prefs[KEY_BEST_MATCH_KILLS] ?: 0,
+            totalBoostersCollected = prefs[KEY_TOTAL_BOOSTERS] ?: 0,
+            totalLootOrbsEaten = prefs[KEY_TOTAL_LOOT_ORBS] ?: 0,
+            totalBoostSecondsUsed = prefs[KEY_TOTAL_BOOST_SECONDS] ?: 0,
+            collectedBoosterTypes = prefs[KEY_COLLECTED_BOOSTER_TYPES] ?: emptySet(),
+            bestPacifistSurvivalSec = prefs[KEY_BEST_PACIFIST_SURVIVAL] ?: 0,
+            totalBoostEliminations = prefs[KEY_TOTAL_BOOST_ELIMINATIONS] ?: 0,
+            totalDoubleKillCombos = prefs[KEY_TOTAL_DOUBLE_KILL_COMBOS] ?: 0,
+            claimedChallengeIds = prefs[KEY_CLAIMED_CHALLENGES] ?: emptySet(),
+            isSoundMuted = prefs[KEY_SOUND_MUTED] ?: false,
+            isHapticsEnabled = prefs[KEY_HAPTICS_ENABLED] ?: true,
+            isWhiteHubEnabled = prefs[KEY_WHITE_HUB_ENABLED] ?: false,
         )
     }
 
@@ -266,5 +360,21 @@ class PersistenceManager(
         val KEY_TOTAL_ELIMINATIONS = intPreferencesKey("total_eliminations")
         val KEY_TOTAL_FOOD_EATEN = intPreferencesKey("total_food_eaten")
         val KEY_BEST_RANK = intPreferencesKey("best_rank")
+        val KEY_BEST_SURVIVAL_EASY = intPreferencesKey("best_survival_easy")
+        val KEY_BEST_SURVIVAL_MEDIUM = intPreferencesKey("best_survival_medium")
+        val KEY_BEST_SURVIVAL_HARD = intPreferencesKey("best_survival_hard")
+        val KEY_BEST_PEAK_LENGTH = intPreferencesKey("best_peak_length")
+        val KEY_BEST_MATCH_KILLS = intPreferencesKey("best_match_kills")
+        val KEY_TOTAL_BOOSTERS = intPreferencesKey("total_boosters")
+        val KEY_TOTAL_LOOT_ORBS = intPreferencesKey("total_loot_orbs")
+        val KEY_TOTAL_BOOST_SECONDS = intPreferencesKey("total_boost_seconds")
+        val KEY_COLLECTED_BOOSTER_TYPES = stringSetPreferencesKey("collected_booster_types")
+        val KEY_BEST_PACIFIST_SURVIVAL = intPreferencesKey("best_pacifist_survival")
+        val KEY_TOTAL_BOOST_ELIMINATIONS = intPreferencesKey("total_boost_eliminations")
+        val KEY_TOTAL_DOUBLE_KILL_COMBOS = intPreferencesKey("total_double_kill_combos")
+        val KEY_CLAIMED_CHALLENGES = stringSetPreferencesKey("claimed_challenges")
+        val KEY_SOUND_MUTED = booleanPreferencesKey("sound_muted")
+        val KEY_HAPTICS_ENABLED = booleanPreferencesKey("haptics_enabled")
+        val KEY_WHITE_HUB_ENABLED = booleanPreferencesKey("white_hub_enabled")
     }
 }
