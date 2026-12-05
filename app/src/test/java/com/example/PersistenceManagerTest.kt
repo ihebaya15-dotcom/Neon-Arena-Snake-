@@ -2,6 +2,8 @@ package com.example
 
 import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import com.example.data.PersistenceManager
+import com.example.game.audio.AudioCategory
+import com.example.game.audio.MusicTrack
 import com.example.game.economy.EconomyManager
 import com.example.game.economy.PurchaseValidationResult
 import com.example.game.model.BotDifficulty
@@ -48,6 +50,14 @@ class PersistenceManagerTest {
         assertEquals(0, initial.bestScore)
         assertEquals(setOf(SnakeSkins.CYBER_CYAN.id), initial.unlockedSkinIds)
         assertFalse(initial.isWhiteHubEnabled)
+        assertTrue(initial.isMusicEnabled)
+        assertEquals(MusicTrack.NEON_PULSE.id, initial.selectedMusicTrackId)
+        assertEquals(MusicTrack.HYPERDRIVE_GRID.id, initial.arenaMusicTrackId)
+        assertEquals(MusicTrack.defaultPlaylistIds, initial.playlistTrackIds)
+        assertTrue(initial.isPlaylistAutoAdvance)
+        assertEquals(1.0f, initial.uiClicksVolume, 0.001f)
+        assertEquals(1.0f, initial.gameEventsVolume, 0.001f)
+        assertEquals(1.0f, initial.backgroundMusicVolume, 0.001f)
 
         // Record a match earning Sparks and a new high score
         val matchResult = GameResult(
@@ -75,6 +85,15 @@ class PersistenceManagerTest {
 
         manager1.selectAccentPreset(UiAccentPreset.SOLAR_GOLD.id)
         manager1.setSoundMuted(true)
+        manager1.setMusicEnabled(false)
+        manager1.selectMusicTrack(MusicTrack.HYPERDRIVE_GRID.id)
+        manager1.selectArenaMusicTrack(MusicTrack.VOID_HORIZON.id)
+        manager1.setPlaylistTrackIds(setOf(MusicTrack.HYPERDRIVE_GRID.id, MusicTrack.VOID_HORIZON.id))
+        manager1.setPlaylistAutoAdvance(false)
+        manager1.setAudioCategoryVolume(AudioCategory.UI_CLICKS, 0.35f)
+        manager1.setAudioCategoryVolume(AudioCategory.GAME_EVENTS, 0.8f)
+        manager1.setAudioCategoryVolume(AudioCategory.BACKGROUND_MUSIC, 1.5f) // clamped to 1.0f
+        manager1.setAudioCategoryVolume(AudioCategory.BACKGROUND_MUSIC, 0.45f)
         manager1.setHapticsEnabled(false)
         manager1.setWhiteHubEnabled(true)
         manager1.updateHighScore(2100)
@@ -104,6 +123,16 @@ class PersistenceManagerTest {
         assertEquals(EyeStyle.PREDATOR_SLIT.id, reloaded.equippedEyeId)
         assertEquals(UiAccentPreset.SOLAR_GOLD.id, reloaded.accentPresetId)
         assertTrue(reloaded.isSoundMuted)
+        assertFalse(reloaded.isMusicEnabled)
+        assertEquals(MusicTrack.HYPERDRIVE_GRID.id, reloaded.selectedMusicTrackId)
+        assertEquals(MusicTrack.HYPERDRIVE_GRID, reloaded.selectedMusicTrack)
+        assertEquals(MusicTrack.VOID_HORIZON.id, reloaded.arenaMusicTrackId)
+        assertEquals(MusicTrack.VOID_HORIZON, reloaded.arenaMusicTrack)
+        assertEquals(setOf(MusicTrack.HYPERDRIVE_GRID.id, MusicTrack.VOID_HORIZON.id), reloaded.playlistTrackIds)
+        assertFalse(reloaded.isPlaylistAutoAdvance)
+        assertEquals(0.35f, reloaded.uiClicksVolume, 0.001f)
+        assertEquals(0.8f, reloaded.gameEventsVolume, 0.001f)
+        assertEquals(0.45f, reloaded.backgroundMusicVolume, 0.001f)
         assertFalse(reloaded.isHapticsEnabled)
         assertTrue(reloaded.isWhiteHubEnabled)
 

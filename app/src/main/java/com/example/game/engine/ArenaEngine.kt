@@ -12,6 +12,7 @@ import com.example.game.model.CameraState
 import com.example.game.model.ControlInput
 import com.example.game.model.DeathBurstParticle
 import com.example.game.model.DeathReason
+import com.example.game.model.DifficultyTuning
 import com.example.game.model.EyeStyle
 import com.example.game.model.FoodOrb
 import com.example.game.model.GameResult
@@ -73,6 +74,8 @@ class ArenaEngine(
     private val sortedLeaderboardBuffer = ArrayList<SnakeEntity>(24)
     private val pendingSoundCues = ArrayList<SoundCue>(8)
     private var wasPlayerBoostingLastFrame: Boolean = false
+    private var lastFoodSoundWorldTimeSec: Float = -10f
+    private var lastLootSoundWorldTimeSec: Float = -10f
 
     val playerController = HumanJoystickController()
     val camera = CameraState()
@@ -82,7 +85,7 @@ class ArenaEngine(
 
     private var elapsedPlaySeconds: Float = 0f
     private var peakLength: Int = ArenaConfig.INITIAL_SEGMENT_COUNT
-    private var bestRankAchieved: Int = ArenaConfig.TARGET_BOT_COUNT + 1
+    private var bestRankAchieved: Int = DifficultyTuning.MEDIUM.targetBots + 1
     private var sessionBestScore: Int = 0
     private var boostDropAccumulatorSec: Float = 0f
     private var boostBlockedWarningTimerSec: Float = 0f
@@ -140,6 +143,8 @@ class ArenaEngine(
         activeBoosterTimers.clear()
         pendingSoundCues.clear()
         wasPlayerBoostingLastFrame = false
+        lastFoodSoundWorldTimeSec = -10f
+        lastLootSoundWorldTimeSec = -10f
         playerController.reset()
 
         _snakes.clear()
@@ -148,6 +153,7 @@ class ArenaEngine(
         _boosters.clear()
         controllers.clear()
         botSlotById.clear()
+        botManager.clearPendingRespawns()
 
         val startX = ArenaConfig.ARENA_WIDTH / 2f
         val startY = ArenaConfig.ARENA_HEIGHT / 2f
@@ -193,8 +199,9 @@ class ArenaEngine(
         )
         _snakes.add(player)
         controllers[PLAYER_ID] = playerController
+        val profile = DifficultyTuning.profileFor(difficulty)
         peakLength = initialSegments.size
-        bestRankAchieved = if (spawnBots) ArenaConfig.TARGET_BOT_COUNT + 1 else 1
+        bestRankAchieved = if (spawnBots) profile.targetBots + 1 else 1
 
         botsEnabled = spawnBots
         if (spawnBots) {
@@ -207,7 +214,7 @@ class ArenaEngine(
             )
         }
 
-        foodSpawner.populateInitialFood(_foodOrbs)
+        foodSpawner.populateInitialFood(_foodOrbs, targetFoodCount = profile.targetFoodCount)
         if (spawnBots) {
             populateInitialBoosters(player.headX, player.headY)
         }
@@ -334,7 +341,9 @@ class ArenaEngine(
                 }
                 updateFoodInteractions(snake, dt)
             }
-            i++
+            if (_snakes.getOrNull(i) === snake) {
+                i++
+            }
         }
 
         // 2. Refresh snake spatial grid before snake-vs-snake combat resolution
@@ -384,6 +393,13 @@ class ArenaEngine(
             _foodOrbs.subList(writeIdx, _foodOrbs.size).clear()
         }
 
+        botManager.tickRespawnQueue(
+            dtSeconds = dt,
+            playerSnake = player,
+            snakes = _snakes,
+            controllers = controllers,
+            botSlotById = botSlotById,
+        )
         if (botsEnabled) {
             botManager.ensurePopulationInRange(
                 playerSnake = player,
@@ -393,7 +409,8 @@ class ArenaEngine(
             )
         }
 
-        foodSpawner.ensureNaturalFoodCount(_foodOrbs)
+        val activeFoodTarget = DifficultyTuning.profileFor(currentDifficulty).targetFoodCount
+        foodSpawner.ensureNaturalFoodCount(_foodOrbs, targetFoodCount = activeFoodTarget)
         updateArenaBoosterPickups(player, dt)
         spatialGrid.rebuildFoodGrid(_foodOrbs)
         spatialGrid.rebuildSnakeGrid(_snakes)
@@ -427,6 +444,7 @@ class ArenaEngine(
                 playerController.setBoostEnabled(false)
                 player.isBoosting = false
                 wasPlayerBoostingLastFrame = false
+                pendingSoundCues.add(SoundCue.BOOST_BLOCKED)
                 return false
             }
             playerController.setBoostEnabled(true)
@@ -773,6 +791,7 @@ class ArenaEngine(
                     if (snake.isPlayer) {
                         playerController.setBoostEnabled(false)
                         boostBlockedWarningTimerSec = 1.25f
+                        pendingSoundCues.add(SoundCue.BOOST_BLOCKED)
                     }
                 }
             } else {
@@ -915,8 +934,17 @@ class ArenaEngine(
                 snake.score += orb.points * scoreMultiplier
                 snake.targetLength += orb.growthValue
                 snake.foodEatenCount += 1
-                if (snake.isPlayer && orb.isLootDrop) {
-                    sessionLootOrbsEaten += 1
+                if (snake.isPlayer) {
+                    if (orb.isLootDrop) {
+                        sessionLootOrbsEaten += 1
+                        if (worldTimeSeconds - lastLootSoundWorldTimeSec >= 0.06f) {
+                            pendingSoundCues.add(SoundCue.LOOT_EAT)
+                            lastLootSoundWorldTimeSec = worldTimeSeconds
+                        }
+                    } else if (worldTimeSeconds - lastFoodSoundWorldTimeSec >= 0.075f) {
+                        pendingSoundCues.add(SoundCue.FOOD_EAT)
+                        lastFoodSoundWorldTimeSec = worldTimeSeconds
+                    }
                 }
                 orb.isConsumed = true
             } else if (distSq <= magnetRadius * magnetRadius) {

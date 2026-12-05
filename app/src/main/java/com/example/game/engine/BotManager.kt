@@ -3,6 +3,7 @@ package com.example.game.engine
 import com.example.game.model.ArenaConfig
 import com.example.game.model.BotDifficulty
 import com.example.game.model.BotPersonality
+import com.example.game.model.DifficultyTuning
 import com.example.game.model.PathRingBuffer
 import com.example.game.model.SnakeEntity
 import com.example.game.model.SnakeSkins
@@ -14,24 +15,43 @@ import kotlin.math.sin
 import kotlin.random.Random
 
 /**
- * Maintains 18–22 active AI bots inside the 7000x7000 arena, spawning them at safe
- * random positions and instantly respawning replacements whenever a bot collides with
- * arena walls or another snake.
+ * Maintains difficulty-scaled AI bots inside the 7000x7000 arena, spawning them at safe
+ * random positions and managing a timed respawn queue whenever bots are eliminated.
  */
 class BotManager(
-    private val minBots: Int = ArenaConfig.MIN_BOT_COUNT,
-    private val targetBots: Int = ArenaConfig.TARGET_BOT_COUNT,
-    private val maxBots: Int = ArenaConfig.MAX_BOT_COUNT,
+    private val minBotsOverride: Int? = null,
+    private val targetBotsOverride: Int? = null,
+    private val maxBotsOverride: Int? = null,
     private val random: Random = Random.Default,
 ) {
+    private data class PendingBotRespawn(
+        val slot: Int,
+        var remainingDelaySec: Float,
+    )
+
     private var nextBotSerial = 1
     var activeDifficulty: BotDifficulty = BotDifficulty.MEDIUM
         private set
 
+    private var activeMinBots: Int = minBotsOverride ?: DifficultyTuning.MEDIUM.minBots
+    private var activeTargetBots: Int = targetBotsOverride ?: DifficultyTuning.MEDIUM.targetBots
+    private var activeMaxBots: Int = maxBotsOverride ?: DifficultyTuning.MEDIUM.maxBots
+
+    private val pendingRespawns = mutableListOf<PendingBotRespawn>()
+
+    val currentMinBots: Int get() = activeMinBots
+    val currentTargetBots: Int get() = activeTargetBots
+    val currentMaxBots: Int get() = activeMaxBots
+    val pendingRespawnCount: Int get() = pendingRespawns.size
+
     init {
-        require(minBots in 1..targetBots && targetBots <= maxBots) {
-            "Bot bounds must satisfy 1 <= minBots ($minBots) <= targetBots ($targetBots) <= maxBots ($maxBots)"
+        require(activeMinBots in 1..activeTargetBots && activeTargetBots <= activeMaxBots) {
+            "Bot bounds must satisfy 1 <= minBots ($activeMinBots) <= targetBots ($activeTargetBots) <= maxBots ($activeMaxBots)"
         }
+    }
+
+    fun clearPendingRespawns() {
+        pendingRespawns.clear()
     }
 
     fun initializeBots(
@@ -42,12 +62,31 @@ class BotManager(
         difficulty: BotDifficulty = BotDifficulty.MEDIUM,
     ) {
         activeDifficulty = difficulty
+        val profile = DifficultyTuning.profileFor(difficulty)
+        activeMinBots = minBotsOverride ?: profile.minBots
+        activeTargetBots = targetBotsOverride ?: profile.targetBots
+        activeMaxBots = maxBotsOverride ?: profile.maxBots
+        require(activeMinBots in 1..activeTargetBots && activeTargetBots <= activeMaxBots) {
+            "Bot bounds must satisfy 1 <= minBots ($activeMinBots) <= targetBots ($activeTargetBots) <= maxBots ($activeMaxBots)"
+        }
+
+        pendingRespawns.clear()
         nextBotSerial = 1
-        for (slot in 0 until targetBots) {
+
+        for (slot in 0 until activeTargetBots) {
             val (initialSegs, initialScore) = when {
-                slot < 3 -> (78 + random.nextInt(42)) to (950 + random.nextInt(650))
-                slot < 10 -> (34 + random.nextInt(24)) to (260 + random.nextInt(380))
-                else -> (16 + random.nextInt(12)) to random.nextInt(140)
+                slot < 3 -> {
+                    val segs = profile.tier1MinSize + random.nextInt(profile.tier1RandomSpan)
+                    segs to (segs * 12 + random.nextInt(220))
+                }
+                slot < 10 -> {
+                    val segs = profile.tier2MinSize + random.nextInt(profile.tier2RandomSpan)
+                    segs to (segs * 9 + random.nextInt(140))
+                }
+                else -> {
+                    val segs = profile.tier3MinSize + random.nextInt(profile.tier3RandomSpan)
+                    segs to (segs * 4 + random.nextInt(60))
+                }
             }
             val (bot, controller) = createBot(
                 slot = slot,
@@ -64,8 +103,8 @@ class BotManager(
     }
 
     /**
-     * Instantly replaces an eliminated bot (from wall or snake collision) with a freshly
-     * spawned bot at a random safe arena position, keeping active count within [minBots, maxBots].
+     * Immediately removes an eliminated bot (leaving its loot and breathing room in the arena)
+     * and enqueues a replacement according to the active difficulty's respawn delay.
      */
     fun respawnEliminatedBot(
         eliminatedBot: SnakeEntity,
@@ -77,29 +116,65 @@ class BotManager(
         val slot = botSlotById.remove(eliminatedBot.id) ?: 0
         controllers.remove(eliminatedBot.id)
 
-        val currentActiveBots = activeBotCount(snakes)
         val idx = snakes.indexOfFirst { it.id == eliminatedBot.id }
-        if (currentActiveBots >= maxBots) {
-            if (idx >= 0) snakes.removeAt(idx)
+        if (idx >= 0) {
+            snakes.removeAt(idx)
+        }
+
+        val projectedBots = activeBotCount(snakes) + pendingRespawns.size
+        if (projectedBots >= activeMaxBots) {
             return
         }
 
-        val (replacement, controller) = createReplacementBot(
-            slot = slot,
-            playerSnake = playerSnake,
-            occupiedSnakes = snakes,
-        )
-        if (idx >= 0) {
-            snakes[idx] = replacement
-        } else {
+        val delaySec = DifficultyTuning.profileFor(activeDifficulty).respawnDelaySec
+        if (delaySec <= 0f) {
+            val (replacement, controller) = createReplacementBot(
+                slot = slot,
+                playerSnake = playerSnake,
+                occupiedSnakes = snakes,
+            )
             snakes.add(replacement)
+            controllers[replacement.id] = controller
+            botSlotById[replacement.id] = slot
+        } else {
+            pendingRespawns.add(PendingBotRespawn(slot = slot, remainingDelaySec = delaySec))
         }
-        controllers[replacement.id] = controller
-        botSlotById[replacement.id] = slot
     }
 
     /**
-     * Guarantees active bot population remains between [minBots] (18) and [maxBots] (22).
+     * Advances the simulation-time respawn queue by [dtSeconds] and spawns replacements whose delay elapsed.
+     */
+    fun tickRespawnQueue(
+        dtSeconds: Float,
+        playerSnake: SnakeEntity?,
+        snakes: MutableList<SnakeEntity>,
+        controllers: MutableMap<String, SnakeController>,
+        botSlotById: MutableMap<String, Int>,
+    ) {
+        if (pendingRespawns.isEmpty() || dtSeconds <= 0f) return
+        var idx = pendingRespawns.lastIndex
+        while (idx >= 0) {
+            val entry = pendingRespawns[idx]
+            entry.remainingDelaySec -= dtSeconds
+            if (entry.remainingDelaySec <= 0f) {
+                pendingRespawns.removeAt(idx)
+                if (activeBotCount(snakes) < activeMaxBots) {
+                    val (replacement, controller) = createReplacementBot(
+                        slot = entry.slot,
+                        playerSnake = playerSnake,
+                        occupiedSnakes = snakes,
+                    )
+                    snakes.add(replacement)
+                    controllers[replacement.id] = controller
+                    botSlotById[replacement.id] = entry.slot
+                }
+            }
+            idx--
+        }
+    }
+
+    /**
+     * Guarantees total bot capacity (active bots + pending respawns) remains within active bounds.
      */
     fun ensurePopulationInRange(
         playerSnake: SnakeEntity?,
@@ -107,31 +182,31 @@ class BotManager(
         controllers: MutableMap<String, SnakeController>,
         botSlotById: MutableMap<String, Int>,
     ) {
-        var active = activeBotCount(snakes)
-        var slot = active
-        while (active < targetBots && active < maxBots) {
+        var projectedTotal = activeBotCount(snakes) + pendingRespawns.size
+        var slot = projectedTotal
+        while (projectedTotal < activeTargetBots && projectedTotal < activeMaxBots) {
             val (bot, controller) = createReplacementBot(
-                slot = slot % targetBots,
+                slot = slot % activeTargetBots,
                 playerSnake = playerSnake,
                 occupiedSnakes = snakes,
             )
             snakes.add(bot)
             controllers[bot.id] = controller
-            botSlotById[bot.id] = slot % targetBots
-            active++
+            botSlotById[bot.id] = slot % activeTargetBots
+            projectedTotal++
             slot++
         }
-        if (active < minBots) {
-            while (active < minBots) {
+        if (projectedTotal < activeMinBots) {
+            while (projectedTotal < activeMinBots) {
                 val (bot, controller) = createReplacementBot(
-                    slot = active % targetBots,
+                    slot = projectedTotal % activeTargetBots,
                     playerSnake = playerSnake,
                     occupiedSnakes = snakes,
                 )
                 snakes.add(bot)
                 controllers[bot.id] = controller
-                botSlotById[bot.id] = active % targetBots
-                active++
+                botSlotById[bot.id] = projectedTotal % activeTargetBots
+                projectedTotal++
             }
         }
     }
@@ -150,7 +225,10 @@ class BotManager(
         playerSnake: SnakeEntity?,
         occupiedSnakes: List<SnakeEntity>,
     ): Pair<SnakeEntity, BotAiController> {
-        val initialSegs = 18 + random.nextInt(22)
+        val profile = DifficultyTuning.profileFor(activeDifficulty)
+        val minSegs = profile.tier3MinSize
+        val maxSegs = (profile.tier2MinSize + 6).coerceAtLeast(minSegs + 1)
+        val initialSegs = minSegs + random.nextInt(maxSegs - minSegs + 1)
         val initialScore = initialSegs * 8 + random.nextInt(90)
         return createBot(
             slot = slot,
@@ -289,7 +367,7 @@ class BotManager(
     }
 
     companion object {
-        // Easy: 45% aggressive (5 HUNTER + 4 TACTICIAN + 11 SCAVENGER across 20 bots)
+        // Easy (14 bots): 4 HUNTER + 3 TACTICIAN + 7 SCAVENGER (50% aggressive)
         private val EASY_PERSONALITIES = listOf(
             BotPersonality.HUNTER,
             BotPersonality.SCAVENGER,
@@ -313,7 +391,7 @@ class BotManager(
             BotPersonality.SCAVENGER,
         )
 
-        // Medium: 75% aggressive (10 HUNTER + 5 TACTICIAN + 5 SCAVENGER across 20 bots)
+        // Medium (17 bots): 9 HUNTER + 4 TACTICIAN + 4 SCAVENGER (~76.5% aggressive)
         private val MEDIUM_PERSONALITIES = listOf(
             BotPersonality.HUNTER,
             BotPersonality.TACTICIAN,

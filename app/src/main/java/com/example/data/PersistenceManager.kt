@@ -6,10 +6,15 @@ import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.emptyPreferences
+import androidx.datastore.preferences.core.floatPreferencesKey
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import com.example.game.audio.AudioCategory
+import com.example.game.audio.AudioSettingsManager
+import com.example.game.audio.AudioSettingsStorage
+import com.example.game.audio.MusicTrack
 import com.example.game.economy.EconomyManager
 import com.example.game.economy.PurchaseValidationResult
 import com.example.game.model.BotDifficulty
@@ -43,7 +48,7 @@ private val Context.neonSnakePreferencesDataStore: DataStore<Preferences> by pre
 class PersistenceManager(
     private val dataStore: DataStore<Preferences>,
     private val economyManager: EconomyManager = EconomyManager(),
-) {
+) : AudioSettingsStorage {
     constructor(
         context: Context,
         economyManager: EconomyManager = EconomyManager(),
@@ -118,10 +123,73 @@ class PersistenceManager(
         }
     }
 
-    suspend fun setSoundMuted(muted: Boolean) {
+    override suspend fun setSoundMuted(muted: Boolean) {
         dataStore.edit { prefs ->
             prefs[KEY_SOUND_MUTED] = muted
         }
+    }
+
+    override suspend fun setMusicEnabled(enabled: Boolean) {
+        dataStore.edit { prefs ->
+            prefs[KEY_MUSIC_ENABLED] = enabled
+        }
+    }
+
+    override suspend fun selectMusicTrack(trackId: String) {
+        dataStore.edit { prefs ->
+            val resolvedId = MusicTrack.byId(trackId).id
+            prefs[KEY_SELECTED_MUSIC_TRACK] = resolvedId
+            val currentPlaylist = prefs[KEY_PLAYLIST_TRACKS] ?: MusicTrack.defaultPlaylistIds
+            prefs[KEY_PLAYLIST_TRACKS] = currentPlaylist + resolvedId
+        }
+    }
+
+    suspend fun selectArenaMusicTrack(trackId: String) {
+        dataStore.edit { prefs ->
+            val resolvedId = MusicTrack.byId(trackId).id
+            prefs[KEY_ARENA_MUSIC_TRACK] = resolvedId
+            val currentPlaylist = prefs[KEY_PLAYLIST_TRACKS] ?: MusicTrack.defaultPlaylistIds
+            prefs[KEY_PLAYLIST_TRACKS] = currentPlaylist + resolvedId
+        }
+    }
+
+    suspend fun setPlaylistTrackIds(trackIds: Set<String>) {
+        val valid = trackIds.filter { candidate -> MusicTrack.entries.any { it.id == candidate } }.toSet()
+        val nonEmpty = valid.ifEmpty { setOf(MusicTrack.NEON_PULSE.id) }
+        dataStore.edit { prefs ->
+            prefs[KEY_PLAYLIST_TRACKS] = nonEmpty
+        }
+    }
+
+    suspend fun setPlaylistAutoAdvance(enabled: Boolean) {
+        dataStore.edit { prefs ->
+            prefs[KEY_PLAYLIST_AUTO_ADVANCE] = enabled
+        }
+    }
+
+    override suspend fun setAudioCategoryVolume(category: AudioCategory, volume: Float) {
+        val clamped = AudioSettingsManager.clampVolume(volume)
+        dataStore.edit { prefs ->
+            prefs[preferenceKeyFor(category)] = clamped
+        }
+    }
+
+    override suspend fun setAudioCategoryVolumes(
+        uiClicksVolume: Float,
+        gameEventsVolume: Float,
+        backgroundMusicVolume: Float,
+    ) {
+        dataStore.edit { prefs ->
+            prefs[KEY_UI_CLICKS_VOLUME] = AudioSettingsManager.clampVolume(uiClicksVolume)
+            prefs[KEY_GAME_EVENTS_VOLUME] = AudioSettingsManager.clampVolume(gameEventsVolume)
+            prefs[KEY_BACKGROUND_MUSIC_VOLUME] = AudioSettingsManager.clampVolume(backgroundMusicVolume)
+        }
+    }
+
+    private fun preferenceKeyFor(category: AudioCategory): Preferences.Key<Float> = when (category) {
+        AudioCategory.UI_CLICKS -> KEY_UI_CLICKS_VOLUME
+        AudioCategory.GAME_EVENTS -> KEY_GAME_EVENTS_VOLUME
+        AudioCategory.BACKGROUND_MUSIC -> KEY_BACKGROUND_MUSIC_VOLUME
     }
 
     suspend fun setHapticsEnabled(enabled: Boolean) {
@@ -340,6 +408,27 @@ class PersistenceManager(
             totalDoubleKillCombos = prefs[KEY_TOTAL_DOUBLE_KILL_COMBOS] ?: 0,
             claimedChallengeIds = prefs[KEY_CLAIMED_CHALLENGES] ?: emptySet(),
             isSoundMuted = prefs[KEY_SOUND_MUTED] ?: false,
+            isMusicEnabled = prefs[KEY_MUSIC_ENABLED] ?: true,
+            selectedMusicTrackId = MusicTrack.byId(
+                prefs[KEY_SELECTED_MUSIC_TRACK] ?: MusicTrack.NEON_PULSE.id,
+            ).id,
+            arenaMusicTrackId = MusicTrack.byId(
+                prefs[KEY_ARENA_MUSIC_TRACK] ?: MusicTrack.HYPERDRIVE_GRID.id,
+            ).id,
+            playlistTrackIds = (prefs[KEY_PLAYLIST_TRACKS] ?: MusicTrack.defaultPlaylistIds)
+                .filter { candidate -> MusicTrack.entries.any { it.id == candidate } }
+                .toSet()
+                .ifEmpty { MusicTrack.defaultPlaylistIds },
+            isPlaylistAutoAdvance = prefs[KEY_PLAYLIST_AUTO_ADVANCE] ?: true,
+            uiClicksVolume = AudioSettingsManager.clampVolume(
+                prefs[KEY_UI_CLICKS_VOLUME] ?: AudioSettingsManager.DEFAULT_VOLUME,
+            ),
+            gameEventsVolume = AudioSettingsManager.clampVolume(
+                prefs[KEY_GAME_EVENTS_VOLUME] ?: AudioSettingsManager.DEFAULT_VOLUME,
+            ),
+            backgroundMusicVolume = AudioSettingsManager.clampVolume(
+                prefs[KEY_BACKGROUND_MUSIC_VOLUME] ?: AudioSettingsManager.DEFAULT_VOLUME,
+            ),
             isHapticsEnabled = prefs[KEY_HAPTICS_ENABLED] ?: true,
             isWhiteHubEnabled = prefs[KEY_WHITE_HUB_ENABLED] ?: false,
         )
@@ -374,6 +463,14 @@ class PersistenceManager(
         val KEY_TOTAL_DOUBLE_KILL_COMBOS = intPreferencesKey("total_double_kill_combos")
         val KEY_CLAIMED_CHALLENGES = stringSetPreferencesKey("claimed_challenges")
         val KEY_SOUND_MUTED = booleanPreferencesKey("sound_muted")
+        val KEY_MUSIC_ENABLED = booleanPreferencesKey("music_enabled")
+        val KEY_SELECTED_MUSIC_TRACK = stringPreferencesKey("selected_music_track")
+        val KEY_ARENA_MUSIC_TRACK = stringPreferencesKey("arena_music_track")
+        val KEY_PLAYLIST_TRACKS = stringSetPreferencesKey("playlist_tracks")
+        val KEY_PLAYLIST_AUTO_ADVANCE = booleanPreferencesKey("playlist_auto_advance")
+        val KEY_UI_CLICKS_VOLUME = floatPreferencesKey("audio_ui_clicks_volume")
+        val KEY_GAME_EVENTS_VOLUME = floatPreferencesKey("audio_game_events_volume")
+        val KEY_BACKGROUND_MUSIC_VOLUME = floatPreferencesKey("audio_background_music_volume")
         val KEY_HAPTICS_ENABLED = booleanPreferencesKey("haptics_enabled")
         val KEY_WHITE_HUB_ENABLED = booleanPreferencesKey("white_hub_enabled")
     }

@@ -1,7 +1,15 @@
 package com.example
 
+import com.example.game.audio.AudioCategory
+import com.example.game.audio.AudioScene
+import com.example.game.audio.AudioSettingsManager
+import com.example.game.audio.AudioVolumeSink
+import com.example.game.audio.BackgroundMusicController
+import com.example.game.audio.MusicTrack
 import com.example.game.audio.SoundCue
+import com.example.game.audio.SoundManager
 import com.example.game.audio.SoundPlayer
+import com.example.game.audio.audioCategory
 import com.example.game.engine.ArenaEngine
 import com.example.game.engine.EngineStepOutcome
 import com.example.game.engine.SnakeController
@@ -10,6 +18,7 @@ import com.example.game.model.ArenaConfig
 import com.example.game.model.BotDifficulty
 import com.example.game.model.ControlInput
 import com.example.game.model.DeathReason
+import com.example.game.model.DifficultyTuning
 import com.example.game.model.EyeStyle
 import com.example.game.model.FoodOrb
 import com.example.game.model.GameResult
@@ -32,18 +41,19 @@ import org.junit.Test
 
 class ArenaEngineTest {
     @Test
-    fun startNewGame_spawnsPlayer20BotsAnd750FoodOrbsInSpatialGrid() {
+    fun startNewGame_spawnsPlayer17MediumBotsAnd750FoodOrbsInSpatialGrid() {
         val engine = ArenaEngine()
         engine.startNewGame(SnakeSkins.CYBER_CYAN, currentBestScore = 0)
 
         val player = engine.playerSnake
         assertNotNull(player)
-        assertEquals(ArenaConfig.ARENA_WIDTH / 2f, player!!.headX, 0.01f)
+        assertEquals(ArenaConfig.INITIAL_SEGMENT_COUNT, player!!.segments.size)
+        assertEquals(ArenaConfig.ARENA_WIDTH / 2f, player.headX, 0.01f)
         assertEquals(ArenaConfig.ARENA_HEIGHT / 2f, player.headY, 0.01f)
-        assertEquals(1 + ArenaConfig.TARGET_BOT_COUNT, engine.snakes.size)
-        assertEquals(ArenaConfig.TARGET_FOOD_COUNT, engine.foodOrbs.size)
+        assertEquals(1 + DifficultyTuning.MEDIUM.targetBots, engine.snakes.size)
+        assertEquals(DifficultyTuning.MEDIUM.targetFoodCount, engine.foodOrbs.size)
 
-        // Verify all 20 bots spawn safely away from the player
+        // Verify all Medium bots spawn safely away from the player
         engine.snakes.filter { !it.isPlayer }.forEach { bot ->
             val d = hypot(bot.headX - player.headX, bot.headY - player.headY)
             assertTrue("Bot spawned too close to player: $d", d >= ArenaConfig.BOT_MIN_DIST_FROM_PLAYER - 1f)
@@ -51,7 +61,7 @@ class ArenaEngineTest {
 
         val hud = engine.buildHudSnapshot(forceRefreshFoodBlips = true)
         assertEquals(3, hud.topThree.size)
-        assertEquals(ArenaConfig.TARGET_BOT_COUNT, hud.botBlips.size)
+        assertEquals(DifficultyTuning.MEDIUM.targetBots, hud.botBlips.size)
         assertEquals(1, hud.botBlips.count { it.isLeader })
     }
 
@@ -100,9 +110,18 @@ class ArenaEngineTest {
         assertTrue("Player should score elimination", player.eliminationsCount >= 1)
         assertTrue("Player should receive elimination bonus", player.score >= ArenaConfig.ELIMINATION_BONUS_POINTS)
         assertTrue("Defeated snake should drop high-value loot orbs", engine.foodOrbs.any { it.isLootDrop })
-        // Replacement bot should keep snake count intact
-        assertEquals(2, engine.snakes.size)
+        // Dead bot is removed immediately and queued for respawn after difficulty delay
+        assertEquals(1, engine.snakes.size)
+        assertEquals(1, engine.botManager.pendingRespawnCount)
         assertTrue(engine.snakes.none { it.id == "bot_test_victim" })
+
+        // Stepping past Medium respawnDelaySec (0.9s) spawns the queued replacement bot
+        repeat(20) {
+            val res = engine.step(0.05f)
+            assertTrue(res is EngineStepOutcome.Running)
+        }
+        assertEquals(0, engine.botManager.pendingRespawnCount)
+        assertEquals(2, engine.snakes.size)
     }
 
     @Test
@@ -155,7 +174,7 @@ class ArenaEngineTest {
     }
 
     @Test
-    fun simulationWith20SmartBots_maintainsFullBotRosterAcross120Frames() {
+    fun simulationWithSmartBots_maintainsBotCapacityAcross120Frames() {
         val engine = ArenaEngine()
         engine.startNewGame(SnakeSkins.CYBER_CYAN, currentBestScore = 0)
 
@@ -164,7 +183,12 @@ class ArenaEngineTest {
             if (outcome is EngineStepOutcome.Ended) return@repeat
         }
 
-        assertEquals(1 + ArenaConfig.TARGET_BOT_COUNT, engine.snakes.size)
+        val activeBots = engine.snakes.count { !it.isPlayer && it.isAlive }
+        val totalCapacity = activeBots + engine.botManager.pendingRespawnCount
+        assertTrue(
+            "Active + queued bots ($totalCapacity) must stay in Medium bounds ${DifficultyTuning.MEDIUM.minBots}..${DifficultyTuning.MEDIUM.maxBots}",
+            totalCapacity in DifficultyTuning.MEDIUM.minBots..DifficultyTuning.MEDIUM.maxBots,
+        )
     }
 
     @Test
@@ -270,12 +294,13 @@ class ArenaEngineTest {
     }
 
     @Test
-    fun botManager_instantlyRespawnsWallCollidingBotAndKeeps18To22Bots() {
+    fun botManager_queuesWallCollidingBotAndRespawnsAfterDifficultyDelay() {
         val engine = ArenaEngine()
         engine.startNewGame(SnakeSkins.CYBER_CYAN, currentBestScore = 0, spawnBots = true)
 
         val initialBots = engine.snakes.filter { !it.isPlayer }
-        assertTrue(initialBots.size in ArenaConfig.MIN_BOT_COUNT..ArenaConfig.MAX_BOT_COUNT)
+        val initialBotIds = initialBots.map { it.id }.toSet()
+        assertEquals(DifficultyTuning.MEDIUM.targetBots, initialBots.size)
 
         // Drive one bot outside the arena wall so it collides with the boundary
         val doomedBot = initialBots.first()
@@ -288,17 +313,41 @@ class ArenaEngineTest {
         assertTrue(outcome is EngineStepOutcome.Running)
 
         val botsAfterWallHit = engine.snakes.filter { !it.isPlayer && it.isAlive }
+        assertTrue("Wall-colliding bot should be removed immediately", botsAfterWallHit.none { it.id == doomedId })
         assertTrue(
-            "Active bot count (${botsAfterWallHit.size}) must stay in 18..22",
-            botsAfterWallHit.size in ArenaConfig.MIN_BOT_COUNT..ArenaConfig.MAX_BOT_COUNT,
+            "Eliminated bot should remain queued before 0.9s delay elapses",
+            engine.botManager.pendingRespawnCount >= 1,
         )
-        assertTrue("Wall-colliding bot should be replaced immediately", botsAfterWallHit.none { it.id == doomedId })
+        assertTrue(
+            "Active + queued count must stay in Medium bounds",
+            (botsAfterWallHit.size + engine.botManager.pendingRespawnCount) in
+                DifficultyTuning.MEDIUM.minBots..DifficultyTuning.MEDIUM.maxBots,
+        )
 
-        val player = engine.playerSnake!!
-        botsAfterWallHit.forEach { bot ->
-            assertTrue(bot.headX in ArenaConfig.BOT_SPAWN_MARGIN..(ArenaConfig.ARENA_WIDTH - ArenaConfig.BOT_SPAWN_MARGIN))
-            assertTrue(bot.headY in ArenaConfig.BOT_SPAWN_MARGIN..(ArenaConfig.ARENA_HEIGHT - ArenaConfig.BOT_SPAWN_MARGIN))
-            assertTrue(hypot(bot.headX - player.headX, bot.headY - player.headY) >= 0f)
+        // Advance simulation time past Medium respawnDelaySec (0.9s) while holding player inside safe area
+        repeat(22) { idx ->
+            val turnX = if ((idx / 6) % 2 == 0) 1f else -1f
+            engine.playerController.updateJoystickVector(turnX, 0.2f)
+            val stepOutcome = engine.step(0.05f)
+            assertTrue(stepOutcome is EngineStepOutcome.Running)
+        }
+
+        val botsAfterDelay = engine.snakes.filter { !it.isPlayer && it.isAlive }
+        assertTrue(
+            "Active + queued count after delay (${botsAfterDelay.size} + ${engine.botManager.pendingRespawnCount}) must stay in Medium bounds",
+            (botsAfterDelay.size + engine.botManager.pendingRespawnCount) in
+                DifficultyTuning.MEDIUM.minBots..DifficultyTuning.MEDIUM.maxBots,
+        )
+        val newlySpawnedBots = botsAfterDelay.filter { it.id !in initialBotIds }
+        assertTrue("Queued replacement bot should have spawned after 0.9s delay", newlySpawnedBots.isNotEmpty())
+        newlySpawnedBots.forEach { bot ->
+            val minMargin = ArenaConfig.BOT_SPAWN_MARGIN - 120f
+            assertTrue(bot.headX in minMargin..(ArenaConfig.ARENA_WIDTH - minMargin))
+            assertTrue(bot.headY in minMargin..(ArenaConfig.ARENA_HEIGHT - minMargin))
+        }
+        botsAfterDelay.forEach { bot ->
+            assertTrue(bot.headX in 0f..ArenaConfig.ARENA_WIDTH)
+            assertTrue(bot.headY in 0f..ArenaConfig.ARENA_HEIGHT)
         }
     }
 
@@ -574,7 +623,7 @@ class ArenaEngineTest {
                     it.personality == com.example.game.model.BotPersonality.TACTICIAN
                 )
         }
-        assertEquals(9, easyAggressive) // 45% of 20
+        assertEquals(7, easyAggressive) // 7 of 14 (50%)
 
         engine.startNewGame(
             SnakeSkins.CYBER_CYAN,
@@ -588,7 +637,7 @@ class ArenaEngineTest {
                     it.personality == com.example.game.model.BotPersonality.TACTICIAN
                 )
         }
-        assertEquals(15, mediumAggressive) // 75% of 20
+        assertEquals(13, mediumAggressive) // 13 of 17 (~76.5%)
 
         engine.startNewGame(
             SnakeSkins.CYBER_CYAN,
@@ -602,7 +651,7 @@ class ArenaEngineTest {
                     it.personality == com.example.game.model.BotPersonality.TACTICIAN
                 )
         }
-        assertEquals(18, hardAggressive) // 90% of 20
+        assertEquals(18, hardAggressive) // 18 of 20 (90%)
     }
 
     @Test
@@ -960,6 +1009,8 @@ class ArenaEngineTest {
         val engine = ArenaEngine()
         engine.startNewGame(SnakeSkins.CYBER_CYAN, currentBestScore = 0, spawnBots = false)
         val player = engine.playerSnake!!
+        (engine.foodOrbs as MutableList<FoodOrb>).clear()
+        engine.spatialGrid.rebuildFoodGrid(engine.foodOrbs)
         player.targetLength = ArenaConfig.MIN_BOOST_SEGMENT_COUNT.toFloat()
 
         engine.spawnBoosterPickup(ArenaBoosterType.FREE_TURBO, player.headX, player.headY - 6f)
@@ -1348,5 +1399,447 @@ class ArenaEngineTest {
         assertTrue(achStatus.isCompleted)
         assertTrue(achStatus.isClaimable)
         assertEquals(420, achStatus.definition.rewardSparks)
+    }
+
+    @Test
+    fun difficultyTuning_scalesBotCountsTierSizesFoodAndRespawnDelays() {
+        val engine = ArenaEngine()
+
+        engine.startNewGame(SnakeSkins.CYBER_CYAN, currentBestScore = 0, spawnBots = true, difficulty = BotDifficulty.EASY)
+        val easyBots = engine.snakes.filter { !it.isPlayer }
+        assertEquals(14, easyBots.size)
+        assertEquals(900, engine.foodOrbs.size)
+        assertTrue(easyBots.take(3).all { it.segments.size in 34..42 })
+        assertTrue(easyBots.drop(3).take(7).all { it.segments.size in 22..28 })
+
+        engine.startNewGame(SnakeSkins.CYBER_CYAN, currentBestScore = 0, spawnBots = true, difficulty = BotDifficulty.MEDIUM)
+        val mediumBots = engine.snakes.filter { !it.isPlayer }
+        assertEquals(17, mediumBots.size)
+        assertEquals(750, engine.foodOrbs.size)
+        assertTrue(mediumBots.take(3).all { it.segments.size in 50..62 })
+
+        engine.startNewGame(SnakeSkins.CYBER_CYAN, currentBestScore = 0, spawnBots = true, difficulty = BotDifficulty.HARD)
+        val hardBots = engine.snakes.filter { !it.isPlayer }
+        assertEquals(20, hardBots.size)
+        assertEquals(750, engine.foodOrbs.size)
+        assertTrue(hardBots.take(3).all { it.segments.size in 75..95 })
+    }
+
+    @Test
+    fun easyHunter_prioritizesEquidistantRivalBotOverPlayer() {
+        val grid = com.example.game.engine.ArenaSpatialGrid()
+        val segCount = 20
+        val hunter = SnakeEntity(
+            id = "easy_hunter",
+            displayName = "HUNTER-E",
+            isPlayer = false,
+            skin = SnakeSkins.PLASMA_MAGENTA,
+            headX = 3000f,
+            headY = 3500f,
+            angleRadians = 0f,
+            currentSpeed = ArenaConfig.BASE_SPEED,
+            targetLength = segCount.toFloat(),
+            score = 200,
+            foodEatenCount = 0,
+            spawnProtectionSec = 0f,
+            personality = com.example.game.model.BotPersonality.HUNTER,
+            segments = MutableList(segCount) { idx -> Vec2(3000f - idx * ArenaConfig.SEGMENT_SPACING, 3500f) },
+        )
+
+        // Equidistant targets (~380u): rival bot South (y = 3880), player East (x = 3380).
+        // With EASY playerPriorityWeight = 1.20f, player effective dist is 456 > 380 -> targets rival bot.
+        val rivalBot = SnakeEntity(
+            id = "bot_rival_south",
+            displayName = "RIVAL-S",
+            isPlayer = false,
+            skin = SnakeSkins.TOXIC_LIME,
+            headX = 3000f,
+            headY = 3880f,
+            angleRadians = 0f,
+            currentSpeed = ArenaConfig.BASE_SPEED,
+            targetLength = 20f,
+            score = 150,
+            foodEatenCount = 0,
+            spawnProtectionSec = 0f,
+            segments = MutableList(20) { idx -> Vec2(3000f - idx * ArenaConfig.SEGMENT_SPACING, 3880f) },
+        )
+        val player = SnakeEntity(
+            id = "local_player",
+            displayName = "أنت",
+            isPlayer = true,
+            skin = SnakeSkins.CYBER_CYAN,
+            headX = 3380f,
+            headY = 3500f,
+            angleRadians = (-kotlin.math.PI / 2.0).toFloat(),
+            currentSpeed = ArenaConfig.BASE_SPEED,
+            targetLength = 20f,
+            score = 150,
+            foodEatenCount = 0,
+            spawnProtectionSec = 0f,
+            segments = MutableList(20) { idx -> Vec2(3380f, 3500f + idx * ArenaConfig.SEGMENT_SPACING) },
+        )
+
+        val world = object : com.example.game.engine.ArenaWorldView {
+            override val arenaWidth = ArenaConfig.ARENA_WIDTH
+            override val arenaHeight = ArenaConfig.ARENA_HEIGHT
+            override val foodOrbs = emptyList<FoodOrb>()
+            override val snakes = listOf(hunter, rivalBot, player)
+            override val spatialGrid = grid
+        }
+        grid.rebuildFoodGrid(world.foodOrbs)
+        grid.rebuildSnakeGrid(world.snakes)
+
+        val controller = com.example.game.engine.BotAiController(
+            personality = com.example.game.model.BotPersonality.HUNTER,
+            botSlot = 1,
+            difficulty = BotDifficulty.EASY,
+            random = kotlin.random.Random(3),
+        )
+        val input = controller.sampleInput(hunter, world, 0.016f)
+
+        assertTrue(
+            "EASY hunter (playerPriorityWeight=${BotDifficulty.EASY.playerPriorityWeight}) should prefer South rival bot over equidistant East player (vectorY=${input.vectorY})",
+            input.vectorY > 0.5f,
+        )
+    }
+
+    @Test
+    fun playerInitialLengthAndBoostRunway_startsAt20AndLastsOverTwoSeconds() {
+        val engine = ArenaEngine()
+        engine.startNewGame(SnakeSkins.CYBER_CYAN, currentBestScore = 0, spawnBots = false)
+        val player = engine.playerSnake!!
+
+        assertEquals(20, player.segments.size)
+        assertEquals(10, ArenaConfig.MIN_BOOST_SEGMENT_COUNT)
+
+        engine.setPlayerBoostHeld(true)
+        // Step 2.0s while weaving safely away from walls; boost must stay active throughout
+        repeat(40) { idx ->
+            val vx = if ((idx / 10) % 2 == 0) 0.7f else -0.7f
+            engine.playerController.updateJoystickVector(vx, -0.7f)
+            engine.step(0.05f)
+            if (idx < 39) {
+                assertTrue("Player should still have boost runway before 2.0s (idx=$idx, len=${player.targetLength})", player.isBoosting)
+            }
+        }
+        assertTrue(player.targetLength >= 10f)
+    }
+
+    @Test
+    fun boosterDurations_extendedByTwoSeconds() {
+        assertEquals(11.0f, ArenaBoosterType.MAGNET.durationSec, 0.001f)
+        assertEquals(12.0f, ArenaBoosterType.SCORE_2X.durationSec, 0.001f)
+        assertEquals(9.0f, ArenaBoosterType.FREE_TURBO.durationSec, 0.001f)
+    }
+
+    @Test
+    fun arenaEngine_emitsThrottledFoodLootAndBoostBlockedSoundCues() {
+        val engine = ArenaEngine()
+        engine.startNewGame(SnakeSkins.CYBER_CYAN, currentBestScore = 0, spawnBots = false)
+        val player = engine.playerSnake!!
+        val mutableOrbs = engine.foodOrbs as MutableList<FoodOrb>
+        mutableOrbs.clear()
+
+        // Two normal food orbs placed right ahead so both are eaten inside 0.03s -> throttled to 1 FOOD_EAT
+        mutableOrbs.add(FoodOrb(id = 8801, x = player.headX, y = player.headY - 6f, radius = 10f, points = 12, growthValue = 0.5f, colorIndex = 0, pulsePhase = 0f))
+        mutableOrbs.add(FoodOrb(id = 8802, x = player.headX, y = player.headY - 8f, radius = 10f, points = 12, growthValue = 0.5f, colorIndex = 1, pulsePhase = 0f))
+        engine.spatialGrid.rebuildFoodGrid(engine.foodOrbs)
+
+        val cues = mutableListOf<SoundCue>()
+        engine.step(0.03f)
+        engine.drainSoundCues(cues)
+        assertEquals(1, cues.count { it == SoundCue.FOOD_EAT })
+        cues.clear()
+
+        // Advance beyond the 75ms food throttle window and eat a loot orb -> emits LOOT_EAT
+        repeat(3) { engine.step(0.03f) }
+        mutableOrbs.add(
+            FoodOrb(
+                id = 8803,
+                x = player.headX,
+                y = player.headY - 6f,
+                radius = 12f,
+                points = 45,
+                growthValue = 1.0f,
+                colorIndex = 2,
+                pulsePhase = 0f,
+                isLootDrop = true,
+            ),
+        )
+        engine.spatialGrid.rebuildFoodGrid(engine.foodOrbs)
+        engine.step(0.03f)
+        engine.drainSoundCues(cues)
+        assertTrue(SoundCue.LOOT_EAT in cues)
+        cues.clear()
+
+        // Request boost at minimum length without FREE_TURBO -> emits BOOST_BLOCKED
+        player.targetLength = ArenaConfig.MIN_BOOST_SEGMENT_COUNT.toFloat()
+        engine.setPlayerBoostHeld(true)
+        engine.drainSoundCues(cues)
+        assertTrue(SoundCue.BOOST_BLOCKED in cues)
+    }
+
+    @Test
+    fun musicAndUiAudio_tracksSceneTransitionsDuckingTrackSelectionAndUiCues() {
+        val playedCues = mutableListOf<SoundCue>()
+        val enabledStates = mutableListOf<Boolean>()
+        val selectedTracks = mutableListOf<MusicTrack>()
+        val scenes = mutableListOf<AudioScene>()
+        val ducks = mutableListOf<Long>()
+
+        val fakeMusicController = object : BackgroundMusicController {
+            override fun setMusicEnabled(enabled: Boolean) {
+                enabledStates.add(enabled)
+            }
+
+            override fun selectTrack(track: MusicTrack) {
+                selectedTracks.add(track)
+            }
+
+            override fun setScene(scene: AudioScene) {
+                scenes.add(scene)
+            }
+
+            override fun triggerDuck(durationMs: Long) {
+                ducks.add(durationMs)
+            }
+        }
+
+        val viewModel = GameViewModel(
+            persistenceManager = null,
+            soundPlayer = SoundPlayer { cue -> playedCues.add(cue) },
+            musicController = fakeMusicController,
+        )
+
+        // Toggle music off, then select a track (auto-enables music + plays UI_TAP)
+        viewModel.toggleMusicEnabled()
+        assertFalse(viewModel.uiState.value.progress.isMusicEnabled)
+        assertEquals(listOf(false), enabledStates)
+
+        viewModel.selectMusicTrack(MusicTrack.VOID_HORIZON)
+        assertTrue(viewModel.uiState.value.progress.isMusicEnabled)
+        assertEquals(MusicTrack.VOID_HORIZON, viewModel.uiState.value.progress.selectedMusicTrack)
+        assertEquals(listOf(MusicTrack.VOID_HORIZON), selectedTracks)
+        assertEquals(listOf(false, true), enabledStates)
+        assertTrue(SoundCue.UI_TAP in playedCues)
+        playedCues.clear()
+
+        // Purchasing an affordable skin emits STORE_PURCHASE
+        viewModel.purchaseOrEquipSkin(SnakeSkins.PLASMA_MAGENTA)
+        assertTrue(SoundCue.STORE_PURCHASE in playedCues)
+        playedCues.clear()
+
+        // Start game -> ARENA scene; collect booster -> triggers duck; die -> GAME_OVER scene; return -> HUB scene
+        viewModel.startGame(BotDifficulty.EASY)
+        assertEquals(AudioScene.ARENA, scenes.last())
+
+        val player = viewModel.engine.playerSnake!!
+        repeat(3) { idx ->
+            viewModel.engine.spawnBoosterPickup(
+                ArenaBoosterType.MAGNET,
+                player.headX,
+                player.headY - 6f - idx * 4f,
+            )
+            viewModel.stepSimulation(0.03f)
+        }
+        assertTrue(ducks.isNotEmpty())
+
+        player.headY = 2f
+        player.angleRadians = (-kotlin.math.PI / 2.0).toFloat()
+        viewModel.stepSimulation(0.03f)
+        assertEquals(AudioScene.GAME_OVER, scenes.last())
+        assertTrue(650L in ducks)
+
+        viewModel.returnToLobby()
+        assertEquals(AudioScene.HUB, scenes.last())
+
+        // Claiming completed ch_boosters_3 emits CHALLENGE_CLAIM + triggers duck
+        ducks.clear()
+        viewModel.claimChallengeReward("ch_boosters_3")
+        assertTrue(SoundCue.CHALLENGE_CLAIM in playedCues)
+        assertTrue(420L in ducks)
+    }
+
+    @Test
+    fun audioSettingsManager_managesIndependentCategoryVolumesMutesAndViewModelSync() {
+        // 1. Verify SoundCue -> AudioCategory mapping
+        assertEquals(AudioCategory.UI_CLICKS, SoundCue.UI_TAP.audioCategory())
+        assertEquals(AudioCategory.UI_CLICKS, SoundCue.STORE_PURCHASE.audioCategory())
+        assertEquals(AudioCategory.UI_CLICKS, SoundCue.CHALLENGE_CLAIM.audioCategory())
+        assertEquals(AudioCategory.GAME_EVENTS, SoundCue.FOOD_EAT.audioCategory())
+        assertEquals(AudioCategory.GAME_EVENTS, SoundCue.BOOST_IGNITION.audioCategory())
+        assertEquals(AudioCategory.GAME_EVENTS, SoundCue.ELIMINATION.audioCategory())
+        assertEquals(AudioCategory.GAME_EVENTS, SoundCue.GAME_OVER.audioCategory())
+
+        var latestUiVol = -1f
+        var latestGameVol = -1f
+        var latestMusicVol = -1f
+        val sink = object : AudioVolumeSink {
+            override fun applyCategoryVolumes(
+                uiClicksVolume: Float,
+                gameEventsVolume: Float,
+                backgroundMusicVolume: Float,
+            ) {
+                latestUiVol = uiClicksVolume
+                latestGameVol = gameEventsVolume
+                latestMusicVol = backgroundMusicVolume
+            }
+
+            override fun setMuted(muted: Boolean) = Unit
+            override fun setMusicEnabled(enabled: Boolean) = Unit
+            override fun selectTrack(track: MusicTrack) = Unit
+        }
+
+        // 2. Standalone AudioSettingsManager clamps & updates categories independently
+        val manager = AudioSettingsManager(volumeSink = sink)
+        manager.setVolume(AudioCategory.UI_CLICKS, 0.25f, persist = false)
+        manager.setVolume(AudioCategory.GAME_EVENTS, 0.72f, persist = false)
+        manager.setVolume(AudioCategory.BACKGROUND_MUSIC, 0.40f, persist = false)
+
+        assertEquals(0.25f, latestUiVol, 0.001f)
+        assertEquals(0.72f, latestGameVol, 0.001f)
+        assertEquals(0.40f, latestMusicVol, 0.001f)
+        assertEquals(0.25f, manager.effectiveVolumeForCue(SoundCue.UI_TAP), 0.001f)
+        assertEquals(0.72f, manager.effectiveVolumeForCue(SoundCue.ELIMINATION), 0.001f)
+        assertEquals(0.40f, manager.effectiveBackgroundMusicVolume(), 0.001f)
+
+        // Muting SFX zeros UI & Game effective volumes while keeping music active
+        manager.setSoundMuted(true, persist = false)
+        assertEquals(0f, manager.effectiveVolumeForCue(SoundCue.UI_TAP), 0.001f)
+        assertEquals(0f, manager.effectiveVolumeForCue(SoundCue.ELIMINATION), 0.001f)
+        assertEquals(0.40f, manager.effectiveBackgroundMusicVolume(), 0.001f)
+
+        // Disabling music zeros music effective volume while keeping raw slider value
+        manager.setMusicEnabled(false, persist = false)
+        assertEquals(0f, manager.effectiveBackgroundMusicVolume(), 0.001f)
+        assertEquals(0.40f, manager.settings.value.backgroundMusicVolume, 0.001f)
+
+        // 3. ViewModel integration syncs UI state, AudioVolumeSink, and category cue suppression
+        val playedCues = mutableListOf<SoundCue>()
+        val viewModel = GameViewModel(
+            persistenceManager = null,
+            soundPlayer = SoundPlayer { cue -> playedCues.add(cue) },
+            audioVolumeSink = sink,
+        )
+        viewModel.setAudioCategoryVolume(AudioCategory.UI_CLICKS, 0f)
+        viewModel.setAudioCategoryVolume(AudioCategory.GAME_EVENTS, 0.65f)
+        viewModel.setAudioCategoryVolume(AudioCategory.BACKGROUND_MUSIC, 0.55f)
+
+        assertEquals(0f, viewModel.uiState.value.progress.uiClicksVolume, 0.001f)
+        assertEquals(0.65f, viewModel.uiState.value.progress.gameEventsVolume, 0.001f)
+        assertEquals(0.55f, viewModel.uiState.value.progress.backgroundMusicVolume, 0.001f)
+        assertEquals(0f, latestUiVol, 0.001f)
+        assertEquals(0.65f, latestGameVol, 0.001f)
+        assertEquals(0.55f, latestMusicVol, 0.001f)
+
+        // UI_TAP is suppressed when UI_CLICKS == 0f, while GAME_EVENTS cues still fire
+        viewModel.openSettingsOverlay()
+        assertFalse(SoundCue.UI_TAP in playedCues)
+
+        viewModel.startGame(BotDifficulty.EASY)
+        viewModel.onSecondFingerBoostHeldChanged(true)
+        assertTrue(SoundCue.BOOST_IGNITION in playedCues)
+
+        // Resetting restores all three categories to 1.0f and re-enables UI_TAP
+        playedCues.clear()
+        viewModel.resetAudioCategoryVolumes()
+        assertEquals(1.0f, viewModel.uiState.value.progress.uiClicksVolume, 0.001f)
+        assertEquals(1.0f, viewModel.uiState.value.progress.gameEventsVolume, 0.001f)
+        assertEquals(1.0f, viewModel.uiState.value.progress.backgroundMusicVolume, 0.001f)
+        assertTrue(SoundCue.UI_TAP in playedCues)
+
+        // Committing category sliders emits appropriate audition cues
+        playedCues.clear()
+        viewModel.commitAudioCategoryVolume(AudioCategory.UI_CLICKS)
+        assertEquals(listOf(SoundCue.UI_TAP), playedCues)
+
+        playedCues.clear()
+        viewModel.commitAudioCategoryVolume(AudioCategory.GAME_EVENTS)
+        assertEquals(listOf(SoundCue.FOOD_EAT), playedCues)
+
+        playedCues.clear()
+        viewModel.commitAudioCategoryVolume(AudioCategory.BACKGROUND_MUSIC)
+        assertTrue(playedCues.isEmpty())
+    }
+
+    @Test
+    fun musicPlaylistSystem_assignsHubAndArenaCrossfadeTracksCuratesQueueAndDucksOnEvents() {
+        val scenePairs = mutableListOf<Pair<MusicTrack, MusicTrack>>()
+        val playlists = mutableListOf<Pair<List<MusicTrack>, Boolean>>()
+        val scenes = mutableListOf<AudioScene>()
+        val ducks = mutableListOf<Long>()
+
+        val controller = object : BackgroundMusicController {
+            override fun setMusicEnabled(enabled: Boolean) = Unit
+            override fun selectTrack(track: MusicTrack) = Unit
+            override fun setScene(scene: AudioScene) {
+                scenes.add(scene)
+            }
+
+            override fun triggerDuck(durationMs: Long) {
+                ducks.add(durationMs)
+            }
+
+            override fun setSceneTracks(hubTrack: MusicTrack, arenaTrack: MusicTrack) {
+                scenePairs.add(hubTrack to arenaTrack)
+            }
+
+            override fun setPlaylist(tracks: List<MusicTrack>, autoAdvance: Boolean) {
+                playlists.add(tracks to autoAdvance)
+            }
+        }
+
+        val viewModel = GameViewModel(
+            persistenceManager = null,
+            musicController = controller,
+        )
+
+        // Default scene tracks differ so Hub -> Arena triggers crossfade
+        assertEquals(MusicTrack.NEON_PULSE to MusicTrack.HYPERDRIVE_GRID, scenePairs.last())
+        assertEquals(4, playlists.last().first.size)
+        assertTrue(playlists.last().second)
+
+        // Customize Hub and Arena tracks separately
+        viewModel.selectHubMusicTrack(MusicTrack.CYBER_DRIFT)
+        viewModel.selectArenaMusicTrack(MusicTrack.VOID_HORIZON)
+        assertEquals(MusicTrack.CYBER_DRIFT, viewModel.uiState.value.progress.hubMusicTrack)
+        assertEquals(MusicTrack.VOID_HORIZON, viewModel.uiState.value.progress.arenaMusicTrack)
+        assertEquals(MusicTrack.CYBER_DRIFT to MusicTrack.VOID_HORIZON, scenePairs.last())
+
+        // Curate playlist down to 2 tracks, ensure at least 1 remains
+        viewModel.toggleTrackInPlaylist(MusicTrack.NEON_PULSE)
+        viewModel.toggleTrackInPlaylist(MusicTrack.HYPERDRIVE_GRID)
+        assertEquals(listOf(MusicTrack.CYBER_DRIFT, MusicTrack.VOID_HORIZON), viewModel.uiState.value.progress.activePlaylistTracks)
+        viewModel.toggleTrackInPlaylist(MusicTrack.CYBER_DRIFT)
+        assertEquals(1, viewModel.uiState.value.progress.playlistTrackIds.size)
+        viewModel.toggleTrackInPlaylist(MusicTrack.VOID_HORIZON) // cannot remove last remaining track
+        assertEquals(1, viewModel.uiState.value.progress.playlistTrackIds.size)
+
+        // Re-add CYBER_DRIFT, toggle auto-advance off, and skip Arena track in playlist order
+        viewModel.toggleTrackInPlaylist(MusicTrack.CYBER_DRIFT)
+        viewModel.togglePlaylistAutoAdvance()
+        assertFalse(viewModel.uiState.value.progress.isPlaylistAutoAdvance)
+        viewModel.skipToNextTrackForScene(AudioScene.ARENA)
+        assertEquals(MusicTrack.CYBER_DRIFT, viewModel.uiState.value.progress.arenaMusicTrack)
+
+        // Enter Arena -> ARENA scene; boost & game over trigger automatic ducking; return -> HUB scene
+        viewModel.startGame(BotDifficulty.EASY)
+        assertEquals(AudioScene.ARENA, scenes.last())
+
+        viewModel.onSecondFingerBoostHeldChanged(true)
+        assertTrue(260L in ducks)
+
+        val player = viewModel.engine.playerSnake!!
+        player.headY = 2f
+        player.angleRadians = (-kotlin.math.PI / 2.0).toFloat()
+        viewModel.stepSimulation(0.03f)
+        assertEquals(AudioScene.GAME_OVER, scenes.last())
+        assertTrue(650L in ducks)
+
+        viewModel.returnToLobby()
+        assertEquals(AudioScene.HUB, scenes.last())
+
+        // Verify balanced 30% automatic ducking factor constant
+        assertEquals(0.30f, SoundManager.DUCK_FACTOR, 0.0001f)
     }
 }

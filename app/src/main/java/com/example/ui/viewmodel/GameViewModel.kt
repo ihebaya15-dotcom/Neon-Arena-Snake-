@@ -5,6 +5,12 @@ import androidx.compose.ui.graphics.Color
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.data.PersistenceManager
+import com.example.game.audio.AudioCategory
+import com.example.game.audio.AudioScene
+import com.example.game.audio.AudioSettingsManager
+import com.example.game.audio.AudioVolumeSink
+import com.example.game.audio.BackgroundMusicController
+import com.example.game.audio.MusicTrack
 import com.example.game.audio.SoundCue
 import com.example.game.audio.SoundManager
 import com.example.game.audio.SoundPlayer
@@ -67,8 +73,16 @@ class GameViewModel(
     val economyManager: EconomyManager = EconomyManager(),
     private val soundManager: SoundManager? = null,
     private val soundPlayer: SoundPlayer? = soundManager,
+    private val musicController: BackgroundMusicController? = soundManager,
+    audioVolumeSink: AudioVolumeSink? = soundManager,
 ) : ViewModel() {
     val engine: ArenaEngine = ArenaEngine()
+
+    val audioSettingsManager: AudioSettingsManager = AudioSettingsManager(
+        storage = persistenceManager,
+        volumeSink = audioVolumeSink,
+        scope = viewModelScope,
+    )
 
     private val _uiState = MutableStateFlow(GameUiState())
     val uiState: StateFlow<GameUiState> = _uiState.asStateFlow()
@@ -87,10 +101,23 @@ class GameViewModel(
     private val soundCueBuffer = ArrayList<SoundCue>(8)
 
     init {
+        val initialProgress = _uiState.value.progress
+        musicController?.setSceneTracks(initialProgress.hubMusicTrack, initialProgress.arenaMusicTrack)
+        musicController?.setPlaylist(initialProgress.activePlaylistTracks, initialProgress.isPlaylistAutoAdvance)
         if (persistenceManager != null) {
             viewModelScope.launch {
                 persistenceManager.progressFlow.collect { savedProgress ->
-                    soundManager?.setMuted(savedProgress.isSoundMuted)
+                    audioSettingsManager.syncFromProgress(savedProgress)
+                    musicController?.setMusicEnabled(savedProgress.isMusicEnabled)
+                    musicController?.selectTrack(savedProgress.selectedMusicTrack)
+                    musicController?.setSceneTracks(
+                        hubTrack = savedProgress.hubMusicTrack,
+                        arenaTrack = savedProgress.arenaMusicTrack,
+                    )
+                    musicController?.setPlaylist(
+                        tracks = savedProgress.activePlaylistTracks,
+                        autoAdvance = savedProgress.isPlaylistAutoAdvance,
+                    )
                     _uiState.update { it.copy(progress = savedProgress) }
                 }
             }
@@ -99,9 +126,12 @@ class GameViewModel(
 
     fun toggleSoundMuted() {
         val nextMuted = !_uiState.value.progress.isSoundMuted
-        soundManager?.setMuted(nextMuted)
+        audioSettingsManager.setSoundMuted(nextMuted, persist = false)
         _uiState.update { state ->
             state.copy(progress = state.progress.copy(isSoundMuted = nextMuted))
+        }
+        if (!nextMuted) {
+            playUiCue(SoundCue.UI_TAP)
         }
         if (_uiState.value.progress.isHapticsEnabled) {
             _hapticEvents.tryEmit(HapticCue.LIGHT)
@@ -111,11 +141,199 @@ class GameViewModel(
         }
     }
 
+    fun toggleMusicEnabled() {
+        val nextEnabled = !_uiState.value.progress.isMusicEnabled
+        audioSettingsManager.setMusicEnabled(nextEnabled, persist = false)
+        musicController?.setMusicEnabled(nextEnabled)
+        _uiState.update { state ->
+            state.copy(progress = state.progress.copy(isMusicEnabled = nextEnabled))
+        }
+        playUiCue(SoundCue.UI_TAP)
+        if (_uiState.value.progress.isHapticsEnabled) {
+            _hapticEvents.tryEmit(HapticCue.LIGHT)
+        }
+        persistenceManager?.let { pm ->
+            viewModelScope.launch { pm.setMusicEnabled(nextEnabled) }
+        }
+    }
+
+    fun selectMusicTrack(track: MusicTrack) {
+        val prevProgress = _uiState.value.progress
+        val needsEnable = !prevProgress.isMusicEnabled
+        val nextPlaylistIds = prevProgress.playlistTrackIds + track.id
+        audioSettingsManager.selectMusicTrack(track, autoEnableIfOff = true, persist = false)
+        musicController?.selectTrack(track)
+        musicController?.setSceneTracks(track, prevProgress.arenaMusicTrack)
+        musicController?.setPlaylist(
+            tracks = MusicTrack.orderedPlaylist(nextPlaylistIds),
+            autoAdvance = prevProgress.isPlaylistAutoAdvance,
+        )
+        if (needsEnable) {
+            musicController?.setMusicEnabled(true)
+        }
+        _uiState.update { state ->
+            state.copy(
+                progress = state.progress.copy(
+                    isMusicEnabled = true,
+                    selectedMusicTrackId = track.id,
+                    playlistTrackIds = nextPlaylistIds,
+                ),
+            )
+        }
+        playUiCue(SoundCue.UI_TAP)
+        if (prevProgress.isHapticsEnabled) {
+            _hapticEvents.tryEmit(HapticCue.LIGHT)
+        }
+        persistenceManager?.let { pm ->
+            viewModelScope.launch {
+                if (needsEnable) {
+                    pm.setMusicEnabled(true)
+                }
+                pm.selectMusicTrack(track.id)
+            }
+        }
+    }
+
+    fun selectHubMusicTrack(track: MusicTrack) {
+        selectMusicTrack(track)
+    }
+
+    fun selectArenaMusicTrack(track: MusicTrack) {
+        val prevProgress = _uiState.value.progress
+        val needsEnable = !prevProgress.isMusicEnabled
+        val nextPlaylistIds = prevProgress.playlistTrackIds + track.id
+        if (needsEnable) {
+            audioSettingsManager.setMusicEnabled(true, persist = false)
+            musicController?.setMusicEnabled(true)
+        }
+        musicController?.setSceneTracks(prevProgress.hubMusicTrack, track)
+        musicController?.setPlaylist(
+            tracks = MusicTrack.orderedPlaylist(nextPlaylistIds),
+            autoAdvance = prevProgress.isPlaylistAutoAdvance,
+        )
+        _uiState.update { state ->
+            state.copy(
+                progress = state.progress.copy(
+                    isMusicEnabled = true,
+                    arenaMusicTrackId = track.id,
+                    playlistTrackIds = nextPlaylistIds,
+                ),
+            )
+        }
+        playUiCue(SoundCue.UI_TAP)
+        if (prevProgress.isHapticsEnabled) {
+            _hapticEvents.tryEmit(HapticCue.LIGHT)
+        }
+        persistenceManager?.let { pm ->
+            viewModelScope.launch {
+                if (needsEnable) {
+                    pm.setMusicEnabled(true)
+                }
+                pm.selectArenaMusicTrack(track.id)
+            }
+        }
+    }
+
+    fun toggleTrackInPlaylist(track: MusicTrack) {
+        val prev = _uiState.value.progress
+        val currentIds = prev.playlistTrackIds
+        val nextIds = if (track.id in currentIds) {
+            if (currentIds.size <= 1) return
+            currentIds - track.id
+        } else {
+            currentIds + track.id
+        }
+        val nextTracks = MusicTrack.orderedPlaylist(nextIds)
+        musicController?.setPlaylist(nextTracks, prev.isPlaylistAutoAdvance)
+        _uiState.update { state ->
+            state.copy(progress = state.progress.copy(playlistTrackIds = nextIds))
+        }
+        playUiCue(SoundCue.UI_TAP)
+        if (prev.isHapticsEnabled) {
+            _hapticEvents.tryEmit(HapticCue.LIGHT)
+        }
+        persistenceManager?.let { pm ->
+            viewModelScope.launch { pm.setPlaylistTrackIds(nextIds) }
+        }
+    }
+
+    fun togglePlaylistAutoAdvance() {
+        val prev = _uiState.value.progress
+        val nextAuto = !prev.isPlaylistAutoAdvance
+        musicController?.setPlaylist(prev.activePlaylistTracks, nextAuto)
+        _uiState.update { state ->
+            state.copy(progress = state.progress.copy(isPlaylistAutoAdvance = nextAuto))
+        }
+        playUiCue(SoundCue.UI_TAP)
+        if (prev.isHapticsEnabled) {
+            _hapticEvents.tryEmit(HapticCue.LIGHT)
+        }
+        persistenceManager?.let { pm ->
+            viewModelScope.launch { pm.setPlaylistAutoAdvance(nextAuto) }
+        }
+    }
+
+    fun skipToNextTrackForScene(targetScene: AudioScene) {
+        val progress = _uiState.value.progress
+        val playlist = progress.activePlaylistTracks
+        val currentTrack = when (targetScene) {
+            AudioScene.HUB -> progress.hubMusicTrack
+            AudioScene.ARENA, AudioScene.GAME_OVER -> progress.arenaMusicTrack
+        }
+        val idx = playlist.indexOf(currentTrack)
+        val nextTrack = if (idx < 0) playlist.first() else playlist[(idx + 1) % playlist.size]
+        when (targetScene) {
+            AudioScene.HUB -> selectHubMusicTrack(nextTrack)
+            AudioScene.ARENA, AudioScene.GAME_OVER -> selectArenaMusicTrack(nextTrack)
+        }
+    }
+
+    fun setAudioCategoryVolume(category: AudioCategory, volume: Float, persist: Boolean = false) {
+        val clamped = AudioSettingsManager.clampVolume(volume)
+        audioSettingsManager.setVolume(category, clamped, persist = persist)
+        _uiState.update { state ->
+            val p = state.progress
+            val updatedProgress = when (category) {
+                AudioCategory.UI_CLICKS -> p.copy(uiClicksVolume = clamped)
+                AudioCategory.GAME_EVENTS -> p.copy(gameEventsVolume = clamped)
+                AudioCategory.BACKGROUND_MUSIC -> p.copy(backgroundMusicVolume = clamped)
+            }
+            state.copy(progress = updatedProgress)
+        }
+    }
+
+    fun commitAudioCategoryVolume(category: AudioCategory) {
+        audioSettingsManager.persistVolume(category)
+        when (category) {
+            AudioCategory.UI_CLICKS -> playUiCue(SoundCue.UI_TAP)
+            AudioCategory.GAME_EVENTS -> playUiCue(SoundCue.FOOD_EAT)
+            AudioCategory.BACKGROUND_MUSIC -> Unit
+        }
+    }
+
+    fun resetAudioCategoryVolumes() {
+        audioSettingsManager.resetCategoryVolumes(persist = true)
+        _uiState.update { state ->
+            state.copy(
+                progress = state.progress.copy(
+                    uiClicksVolume = AudioSettingsManager.DEFAULT_VOLUME,
+                    gameEventsVolume = AudioSettingsManager.DEFAULT_VOLUME,
+                    backgroundMusicVolume = AudioSettingsManager.DEFAULT_VOLUME,
+                ),
+            )
+        }
+        playUiCue(SoundCue.UI_TAP)
+        if (_uiState.value.progress.isHapticsEnabled) {
+            _hapticEvents.tryEmit(HapticCue.LIGHT)
+        }
+    }
+
     fun toggleHapticsEnabled() {
         val nextEnabled = !_uiState.value.progress.isHapticsEnabled
         _uiState.update { state ->
             state.copy(progress = state.progress.copy(isHapticsEnabled = nextEnabled))
         }
+        playUiCue(SoundCue.UI_TAP)
         if (nextEnabled) {
             _hapticEvents.tryEmit(HapticCue.LIGHT)
         }
@@ -129,6 +347,7 @@ class GameViewModel(
         _uiState.update { state ->
             state.copy(progress = state.progress.copy(isWhiteHubEnabled = nextWhiteHub))
         }
+        playUiCue(SoundCue.UI_TAP)
         if (_uiState.value.progress.isHapticsEnabled) {
             _hapticEvents.tryEmit(HapticCue.LIGHT)
         }
@@ -138,6 +357,7 @@ class GameViewModel(
     }
 
     fun openSettingsOverlay() {
+        playUiCue(SoundCue.UI_TAP)
         _uiState.update { it.copy(isSettingsOverlayVisible = true) }
     }
 
@@ -146,6 +366,9 @@ class GameViewModel(
     }
 
     fun selectHubSection(section: HubSection) {
+        if (_uiState.value.activeHubSection != section) {
+            playUiCue(SoundCue.UI_TAP)
+        }
         _uiState.update {
             it.copy(
                 activeHubSection = section,
@@ -155,6 +378,9 @@ class GameViewModel(
     }
 
     fun selectStoreCategory(category: StoreCategory) {
+        if (_uiState.value.activeStoreCategory != category) {
+            playUiCue(SoundCue.UI_TAP)
+        }
         _uiState.update {
             it.copy(
                 activeStoreCategory = category,
@@ -170,6 +396,9 @@ class GameViewModel(
     fun selectSkin(skin: SnakeSkin) {
         val current = _uiState.value.progress
         if (skin.id !in current.unlockedSkinIds) return
+        if (current.equippedSkinId != skin.id) {
+            playUiCue(SoundCue.UI_TAP)
+        }
         _uiState.update { state ->
             state.copy(
                 progress = state.progress.copy(equippedSkinId = skin.id),
@@ -184,6 +413,9 @@ class GameViewModel(
     fun selectTrail(trail: TrailStyle) {
         val current = _uiState.value.progress
         if (trail.id !in current.unlockedTrailIds) return
+        if (current.equippedTrailId != trail.id) {
+            playUiCue(SoundCue.UI_TAP)
+        }
         _uiState.update { state ->
             state.copy(
                 progress = state.progress.copy(equippedTrailId = trail.id),
@@ -198,6 +430,9 @@ class GameViewModel(
     fun selectEye(eye: EyeStyle) {
         val current = _uiState.value.progress
         if (eye.id !in current.unlockedEyeIds) return
+        if (current.equippedEyeId != eye.id) {
+            playUiCue(SoundCue.UI_TAP)
+        }
         _uiState.update { state ->
             state.copy(
                 progress = state.progress.copy(equippedEyeId = eye.id),
@@ -210,6 +445,9 @@ class GameViewModel(
     }
 
     fun selectAccentPreset(preset: UiAccentPreset) {
+        if (_uiState.value.progress.accentPresetId != preset.id) {
+            playUiCue(SoundCue.UI_TAP)
+        }
         _uiState.update { state ->
             state.copy(progress = state.progress.copy(accentPresetId = preset.id))
         }
@@ -229,6 +467,7 @@ class GameViewModel(
                         handleRepositoryValidation(persistenceManager.purchaseSkin(skin))
                     }
                 } else {
+                    playPurchaseSuccessFeedback()
                     _uiState.update { state ->
                         val p = state.progress
                         state.copy(
@@ -256,6 +495,7 @@ class GameViewModel(
                         handleRepositoryValidation(persistenceManager.purchaseTrail(trail))
                     }
                 } else {
+                    playPurchaseSuccessFeedback()
                     _uiState.update { state ->
                         val p = state.progress
                         state.copy(
@@ -283,6 +523,7 @@ class GameViewModel(
                         handleRepositoryValidation(persistenceManager.purchaseEye(eye))
                     }
                 } else {
+                    playPurchaseSuccessFeedback()
                     _uiState.update { state ->
                         val p = state.progress
                         state.copy(
@@ -302,6 +543,10 @@ class GameViewModel(
     private fun handleRepositoryValidation(result: PurchaseValidationResult) {
         when (result) {
             is PurchaseValidationResult.InsufficientFunds -> emitInsufficientFunds(result)
+            is PurchaseValidationResult.Valid -> {
+                playPurchaseSuccessFeedback()
+                _uiState.update { it.copy(storeValidationFeedback = null) }
+            }
             else -> _uiState.update { it.copy(storeValidationFeedback = null) }
         }
     }
@@ -331,12 +576,22 @@ class GameViewModel(
 
         if (persistenceManager != null) {
             viewModelScope.launch {
-                persistenceManager.claimChallengeReward(challengeId)
+                val awarded = persistenceManager.claimChallengeReward(challengeId)
+                if (awarded > 0) {
+                    playUiCue(SoundCue.CHALLENGE_CLAIM)
+                    if (_uiState.value.progress.isMusicEnabled) {
+                        musicController?.triggerDuck(420L)
+                    }
+                }
             }
         } else {
             _uiState.update { state ->
                 val p = state.progress
                 if (ChallengeCatalog.evaluateOne(challenge, p).isClaimable) {
+                    playUiCue(SoundCue.CHALLENGE_CLAIM)
+                    if (p.isMusicEnabled) {
+                        musicController?.triggerDuck(420L)
+                    }
                     state.copy(
                         progress = p.copy(
                             sparksBalance = p.sparksBalance + challenge.rewardSparks,
@@ -352,6 +607,7 @@ class GameViewModel(
     }
 
     fun openDifficultySelector() {
+        playUiCue(SoundCue.UI_TAP)
         _uiState.update { it.copy(isDifficultyOverlayVisible = true) }
     }
 
@@ -360,6 +616,9 @@ class GameViewModel(
     }
 
     fun selectDifficulty(difficulty: BotDifficulty) {
+        if (_uiState.value.selectedDifficulty != difficulty) {
+            playUiCue(SoundCue.UI_TAP)
+        }
         _uiState.update { it.copy(selectedDifficulty = difficulty) }
     }
 
@@ -387,6 +646,7 @@ class GameViewModel(
         isSecondFingerBoostHeld = false
         isIndicatorBoostHeld = false
         frameTick.longValue = 1L
+        musicController?.setScene(AudioScene.ARENA)
         _uiState.update {
             it.copy(
                 phase = GamePhase.Playing,
@@ -403,6 +663,7 @@ class GameViewModel(
         isSecondFingerBoostHeld = false
         isIndicatorBoostHeld = false
         engine.playerController.reset()
+        musicController?.setScene(AudioScene.HUB)
         _uiState.update {
             it.copy(
                 phase = GamePhase.Lobby,
@@ -461,6 +722,7 @@ class GameViewModel(
 
             is EngineStepOutcome.Ended -> {
                 flushEngineSoundCues()
+                musicController?.setScene(AudioScene.GAME_OVER)
                 val baseResult = outcome.result
                 val earnedSparks = economyManager.calculateMatchSparks(
                     result = baseResult,
@@ -532,30 +794,65 @@ class GameViewModel(
         }
     }
 
+    private fun playUiCue(cue: SoundCue) {
+        if (audioSettingsManager.effectiveVolumeForCue(cue) > 0.001f) {
+            soundPlayer?.play(cue)
+        }
+    }
+
+    private fun playPurchaseSuccessFeedback() {
+        playUiCue(SoundCue.STORE_PURCHASE)
+        if (_uiState.value.progress.isHapticsEnabled) {
+            _hapticEvents.tryEmit(HapticCue.LIGHT)
+        }
+    }
+
     private fun flushEngineSoundCues() {
         engine.drainSoundCues(soundCueBuffer)
         if (soundCueBuffer.isEmpty()) return
         val progress = _uiState.value.progress
-        val muted = progress.isSoundMuted
+        val musicEnabled = progress.isMusicEnabled && progress.backgroundMusicVolume > 0.001f
         val hapticsEnabled = progress.isHapticsEnabled
         for (i in soundCueBuffer.indices) {
             val cue = soundCueBuffer[i]
-            if (!muted) {
+            if (audioSettingsManager.effectiveVolumeForCue(cue) > 0.001f) {
                 soundPlayer?.play(cue)
+            }
+            if (musicEnabled) {
+                when (cue) {
+                    SoundCue.GAME_OVER -> musicController?.triggerDuck(650L)
+                    SoundCue.ELIMINATION -> musicController?.triggerDuck(460L)
+                    SoundCue.BOOSTER_COLLECT -> musicController?.triggerDuck(420L)
+                    SoundCue.BOOST_IGNITION -> musicController?.triggerDuck(260L)
+                    else -> Unit
+                }
             }
             if (hapticsEnabled) {
                 val haptic = when (cue) {
                     SoundCue.BOOSTER_COLLECT,
                     SoundCue.BOOST_IGNITION,
+                    SoundCue.BOOST_BLOCKED,
                     -> HapticCue.LIGHT
                     SoundCue.ELIMINATION,
                     SoundCue.GAME_OVER,
                     -> HapticCue.STRONG
+                    SoundCue.FOOD_EAT,
+                    SoundCue.LOOT_EAT,
+                    SoundCue.UI_TAP,
+                    SoundCue.STORE_PURCHASE,
+                    SoundCue.CHALLENGE_CLAIM,
+                    -> null
                 }
-                _hapticEvents.tryEmit(haptic)
+                if (haptic != null) {
+                    _hapticEvents.tryEmit(haptic)
+                }
             }
         }
         soundCueBuffer.clear()
+    }
+
+    fun setAppForeground(inForeground: Boolean) {
+        soundManager?.onHostForegroundChanged(inForeground)
     }
 
     override fun onCleared() {

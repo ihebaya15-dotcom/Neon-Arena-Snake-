@@ -2,6 +2,7 @@ package com.example.game.model
 
 import androidx.compose.ui.graphics.Color
 import com.example.R
+import com.example.game.audio.MusicTrack
 import com.example.game.economy.EconomyManager
 import com.example.ui.theme.DangerCrimson
 import com.example.ui.theme.NeonCyan
@@ -144,6 +145,14 @@ data class PlayerProgress(
     val totalDoubleKillCombos: Int = 0,
     val claimedChallengeIds: Set<String> = emptySet(),
     val isSoundMuted: Boolean = false,
+    val isMusicEnabled: Boolean = true,
+    val selectedMusicTrackId: String = MusicTrack.NEON_PULSE.id,
+    val arenaMusicTrackId: String = MusicTrack.HYPERDRIVE_GRID.id,
+    val playlistTrackIds: Set<String> = MusicTrack.defaultPlaylistIds,
+    val isPlaylistAutoAdvance: Boolean = true,
+    val uiClicksVolume: Float = 1.0f,
+    val gameEventsVolume: Float = 1.0f,
+    val backgroundMusicVolume: Float = 1.0f,
     val isHapticsEnabled: Boolean = true,
     val isWhiteHubEnabled: Boolean = false,
 ) {
@@ -151,6 +160,10 @@ data class PlayerProgress(
     val equippedTrail: TrailStyle get() = TrailStyle.byId(equippedTrailId)
     val equippedEye: EyeStyle get() = EyeStyle.byId(equippedEyeId)
     val accentPreset: UiAccentPreset get() = UiAccentPreset.byId(accentPresetId)
+    val selectedMusicTrack: MusicTrack get() = MusicTrack.byId(selectedMusicTrackId)
+    val hubMusicTrack: MusicTrack get() = selectedMusicTrack
+    val arenaMusicTrack: MusicTrack get() = MusicTrack.byId(arenaMusicTrackId)
+    val activePlaylistTracks: List<MusicTrack> get() = MusicTrack.orderedPlaylist(playlistTrackIds)
     val coordinatedAccentColor: Color get() = accentPreset.resolveColor(equippedSkin)
 
     val allModesThirtySecCount: Int

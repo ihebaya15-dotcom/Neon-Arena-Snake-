@@ -10,14 +10,20 @@ class FoodSpawner(
 ) {
     private var nextOrbId = 1
 
-    fun populateInitialFood(orbs: MutableList<FoodOrb>) {
+    fun populateInitialFood(
+        orbs: MutableList<FoodOrb>,
+        targetFoodCount: Int = ArenaConfig.TARGET_FOOD_COUNT,
+    ) {
         orbs.clear()
-        repeat(ArenaConfig.TARGET_FOOD_COUNT) {
+        repeat(targetFoodCount) {
             orbs.add(createRandomNaturalOrb())
         }
     }
 
-    fun ensureNaturalFoodCount(orbs: MutableList<FoodOrb>) {
+    fun ensureNaturalFoodCount(
+        orbs: MutableList<FoodOrb>,
+        targetFoodCount: Int = ArenaConfig.TARGET_FOOD_COUNT,
+    ) {
         var naturalCount = 0
         var lootCount = 0
         for (i in orbs.indices) {
@@ -40,7 +46,7 @@ class FoodSpawner(
                 idx++
             }
         }
-        while (naturalCount < ArenaConfig.TARGET_FOOD_COUNT) {
+        while (naturalCount < targetFoodCount) {
             orbs.add(createRandomNaturalOrb())
             naturalCount++
         }

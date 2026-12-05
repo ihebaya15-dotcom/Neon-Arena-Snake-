@@ -13,13 +13,17 @@ import androidx.compose.animation.scaleIn
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.tooling.preview.Preview
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.ViewModelProvider.AndroidViewModelFactory.Companion.APPLICATION_KEY
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.lifecycle.viewmodel.initializer
@@ -64,8 +68,23 @@ class MainActivity : ComponentActivity() {
             )
             val uiState by gameViewModel.uiState.collectAsStateWithLifecycle()
             val hapticFeedback = LocalHapticFeedback.current
+            val lifecycleOwner = LocalLifecycleOwner.current
             val isLobby = uiState.phase is GamePhase.Lobby
             val isWhiteHubActive = isLobby && uiState.progress.isWhiteHubEnabled
+
+            DisposableEffect(lifecycleOwner, gameViewModel) {
+                val observer = LifecycleEventObserver { _, event ->
+                    when (event) {
+                        Lifecycle.Event.ON_START -> gameViewModel.setAppForeground(true)
+                        Lifecycle.Event.ON_STOP -> gameViewModel.setAppForeground(false)
+                        else -> Unit
+                    }
+                }
+                lifecycleOwner.lifecycle.addObserver(observer)
+                onDispose {
+                    lifecycleOwner.lifecycle.removeObserver(observer)
+                }
+            }
 
             LaunchedEffect(isWhiteHubActive) {
                 val barStyle = if (isWhiteHubActive) {
@@ -141,11 +160,30 @@ class MainActivity : ComponentActivity() {
                             ) {
                                 SettingsOverlay(
                                     isSoundEnabled = !uiState.progress.isSoundMuted,
+                                    isMusicEnabled = uiState.progress.isMusicEnabled,
+                                    hubMusicTrack = uiState.progress.hubMusicTrack,
+                                    arenaMusicTrack = uiState.progress.arenaMusicTrack,
+                                    playlistTrackIds = uiState.progress.playlistTrackIds,
+                                    isPlaylistAutoAdvance = uiState.progress.isPlaylistAutoAdvance,
+                                    uiClicksVolume = uiState.progress.uiClicksVolume,
+                                    gameEventsVolume = uiState.progress.gameEventsVolume,
+                                    backgroundMusicVolume = uiState.progress.backgroundMusicVolume,
                                     isHapticsEnabled = uiState.progress.isHapticsEnabled,
                                     isWhiteHubEnabled = uiState.progress.isWhiteHubEnabled,
                                     accentColor = uiState.coordinatedAccentColor,
                                     secondaryAccentColor = uiState.selectedSkin.secondaryColor,
                                     onToggleSound = gameViewModel::toggleSoundMuted,
+                                    onToggleMusic = gameViewModel::toggleMusicEnabled,
+                                    onSelectHubMusicTrack = gameViewModel::selectHubMusicTrack,
+                                    onSelectArenaMusicTrack = gameViewModel::selectArenaMusicTrack,
+                                    onToggleTrackInPlaylist = gameViewModel::toggleTrackInPlaylist,
+                                    onTogglePlaylistAutoAdvance = gameViewModel::togglePlaylistAutoAdvance,
+                                    onSkipToNextTrack = gameViewModel::skipToNextTrackForScene,
+                                    onCategoryVolumeChange = { category, value ->
+                                        gameViewModel.setAudioCategoryVolume(category, value, persist = false)
+                                    },
+                                    onCategoryVolumeCommit = gameViewModel::commitAudioCategoryVolume,
+                                    onResetAudioVolumes = gameViewModel::resetAudioCategoryVolumes,
                                     onToggleHaptics = gameViewModel::toggleHapticsEnabled,
                                     onToggleWhiteHub = gameViewModel::toggleWhiteHubTheme,
                                     onDismiss = gameViewModel::dismissSettingsOverlay,

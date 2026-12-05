@@ -21,8 +21,8 @@ object ArenaConfig {
     const val BOOST_SPEED_MULTIPLIER = 2.0f
     const val MAX_TURN_RATE_RAD_PER_SEC = 5.6f
 
-    const val INITIAL_SEGMENT_COUNT = 18
-    const val MIN_BOOST_SEGMENT_COUNT = 12
+    const val INITIAL_SEGMENT_COUNT = 20
+    const val MIN_BOOST_SEGMENT_COUNT = 10
     const val SEGMENT_SPACING = 13.5f
     const val PATH_SAMPLE_STEP = 4.0f
     const val BASE_HEAD_RADIUS = 17f
@@ -32,7 +32,7 @@ object ArenaConfig {
     const val BOOST_PELLET_DROP_INTERVAL_SEC = 0.16f
     const val MAX_DELTA_TIME_SEC = 0.05f
 
-    // Phase 2: Bots & Combat
+    // Phase 2: Bots & Combat (Default Hard baseline; active values scale via DifficultyTuning)
     const val MIN_BOT_COUNT = 18
     const val TARGET_BOT_COUNT = 20
     const val MAX_BOT_COUNT = 22
@@ -48,9 +48,75 @@ object ArenaConfig {
     const val BOOSTER_PICKUP_RADIUS = 34f
     const val BOOSTER_LIFE_SEC = 45f
     const val BOOSTER_RESPAWN_COOLDOWN_SEC = 1.8f
-    const val MAGNET_BOOSTER_DURATION_SEC = 9.0f
+    const val MAGNET_BOOSTER_DURATION_SEC = 11.0f
     const val MAGNET_BOOSTER_RADIUS = 250f
     const val MAGNET_BOOSTER_PULL_SPEED = 780f
-    const val SCORE_2X_DURATION_SEC = 10.0f
-    const val FREE_TURBO_DURATION_SEC = 7.0f
+    const val SCORE_2X_DURATION_SEC = 12.0f
+    const val FREE_TURBO_DURATION_SEC = 9.0f
+}
+
+data class DifficultyProfile(
+    val targetBots: Int,
+    val minBots: Int,
+    val maxBots: Int,
+    val tier1MinSize: Int,
+    val tier1RandomSpan: Int,
+    val tier2MinSize: Int,
+    val tier2RandomSpan: Int,
+    val tier3MinSize: Int,
+    val tier3RandomSpan: Int,
+    val respawnDelaySec: Float,
+    val targetFoodCount: Int,
+)
+
+object DifficultyTuning {
+    val EASY = DifficultyProfile(
+        targetBots = 14,
+        minBots = 12,
+        maxBots = 16,
+        tier1MinSize = 34,
+        tier1RandomSpan = 9,   // 34..42 segments
+        tier2MinSize = 22,
+        tier2RandomSpan = 7,   // 22..28 segments
+        tier3MinSize = 14,
+        tier3RandomSpan = 6,   // 14..19 segments
+        respawnDelaySec = 1.8f,
+        targetFoodCount = 900,
+    )
+
+    val MEDIUM = DifficultyProfile(
+        targetBots = 17,
+        minBots = 15,
+        maxBots = 19,
+        tier1MinSize = 50,
+        tier1RandomSpan = 13,  // 50..62 segments
+        tier2MinSize = 28,
+        tier2RandomSpan = 11,  // 28..38 segments
+        tier3MinSize = 16,
+        tier3RandomSpan = 9,   // 16..24 segments
+        respawnDelaySec = 0.9f,
+        targetFoodCount = ArenaConfig.TARGET_FOOD_COUNT,
+    )
+
+    val HARD = DifficultyProfile(
+        targetBots = 20,
+        minBots = 18,
+        maxBots = 22,
+        tier1MinSize = 75,
+        tier1RandomSpan = 21,  // 75..95 segments
+        tier2MinSize = 38,
+        tier2RandomSpan = 15,  // 38..52 segments
+        tier3MinSize = 16,
+        tier3RandomSpan = 12,  // 16..27 segments
+        respawnDelaySec = 0.25f,
+        targetFoodCount = ArenaConfig.TARGET_FOOD_COUNT,
+    )
+
+    fun profileFor(difficulty: BotDifficulty): DifficultyProfile {
+        return when (difficulty) {
+            BotDifficulty.EASY -> EASY
+            BotDifficulty.MEDIUM -> MEDIUM
+            BotDifficulty.HARD -> HARD
+        }
+    }
 }
