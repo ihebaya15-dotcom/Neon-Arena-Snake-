@@ -1,21 +1,23 @@
-# Add project specific ProGuard rules here.
-# You can control the set of applied configuration files using the
-# proguardFiles setting in build.gradle.
-#
-# For more details, see
-#   http://developer.android.com/guide/developing/tools/proguard.html
+# Project-specific R8 / ProGuard rules.
+# The defaults from `proguard-android-optimize.txt` plus the consumer rules bundled
+# with AndroidX, Compose, DataStore and Kotlin Coroutines already cover most cases.
+# The rules below only add safety nets that are cheap and avoid common runtime breaks.
 
-# If your project uses WebView with JS, uncomment the following
-# and specify the fully qualified class name to the JavaScript interface
-# class:
-#-keepclassmembers class fqcn.of.javascript.interface.for.webview {
-#   public *;
-#}
+# Keep line numbers so release crash reports stay readable while names are obfuscated.
+-keepattributes SourceFile,LineNumberTable
+-renamesourcefileattribute SourceFile
 
-# Uncomment this to preserve the line number information for
-# debugging stack traces.
-#-keepattributes SourceFile,LineNumberTable
+# Keep the standard enum reflection helpers (values()/valueOf(String)).
+-keepclassmembers enum * {
+    public static **[] values();
+    public static ** valueOf(java.lang.String);
+}
 
-# If you keep the line number information, uncomment this to
-# hide the original source file name.
-#-renamesourcefileattribute SourceFile
+# Annotations referenced only at compile time by some Kotlin/AndroidX artifacts.
+-dontwarn org.jetbrains.annotations.**
+
+# DataStore Preferences is used for all local persistence (economy, progress, settings).
+# Keep its serializers reachable so shrinking never strips persistence code.
+-keep class androidx.datastore.preferences.** { *; }
+-keep class androidx.datastore.core.** { *; }
+-dontwarn androidx.datastore.**
