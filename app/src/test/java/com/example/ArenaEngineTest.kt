@@ -463,7 +463,7 @@ class ArenaEngineTest {
                 it.personality == com.example.game.model.BotPersonality.TACTICIAN
         }
         assertTrue(
-            "Expected >= 75% aggressive bots (15/20), got $aggressiveCount/${bots.size}",
+            "Expected >= 75% aggressive bots (13/17 in Medium), got $aggressiveCount/${bots.size}",
             aggressiveCount * 4 >= bots.size * 3,
         )
     }
@@ -629,6 +629,7 @@ class ArenaEngineTest {
                 )
         }
         assertEquals(7, easyAggressive) // 7 of 14 (50%)
+        assertEquals(50, com.example.game.model.BotDifficulty.EASY.aggressiveSharePercent)
 
         engine.startNewGame(
             SnakeSkins.CYBER_CYAN,
@@ -643,6 +644,7 @@ class ArenaEngineTest {
                 )
         }
         assertEquals(13, mediumAggressive) // 13 of 17 (~76.5%)
+        assertEquals(76, com.example.game.model.BotDifficulty.MEDIUM.aggressiveSharePercent)
 
         engine.startNewGame(
             SnakeSkins.CYBER_CYAN,
@@ -657,6 +659,7 @@ class ArenaEngineTest {
                 )
         }
         assertEquals(18, hardAggressive) // 18 of 20 (90%)
+        assertEquals(90, com.example.game.model.BotDifficulty.HARD.aggressiveSharePercent)
     }
 
     @Test
@@ -1946,12 +1949,12 @@ class ArenaEngineTest {
         assertEquals(0.10f, hunter.boostDropAccumulatorSec, 0.0005f)
 
         // Step 80ms in two 40ms ticks (within MAX_DELTA_TIME_SEC): hunter crosses BOOST_PELLET_DROP_INTERVAL_SEC (0.16s)
-        val orbCountBeforeDrop = engine.foodOrbs.size
+        val boostDropCountBefore = engine.foodOrbs.count { it.isBoostDrop }
         engine.step(0.04f)
         engine.step(0.04f)
         assertEquals(0f, player.boostDropAccumulatorSec, 0.0001f)
         assertEquals(0.18f - ArenaConfig.BOOST_PELLET_DROP_INTERVAL_SEC, hunter.boostDropAccumulatorSec, 0.001f)
-        assertTrue(engine.foodOrbs.size > orbCountBeforeDrop)
+        assertTrue(engine.foodOrbs.count { it.isBoostDrop } > boostDropCountBefore)
     }
 
     @Test
@@ -2036,5 +2039,82 @@ class ArenaEngineTest {
         assertFalse(isCircleInView(541f, 400f, pad, left, right, top, bottom))
         assertFalse(isCircleInView(300f, 159f, pad, left, right, top, bottom))
         assertFalse(isCircleInView(300f, 641f, pad, left, right, top, bottom))
+    }
+
+    @Test
+    fun spatialGrid_rebuildDeduplicatesCellReentryAndRefreshesStamps() {
+        val grid = com.example.game.engine.ArenaSpatialGrid()
+        val cell0X = 100f
+        val cell1X = grid.cellSize + 100f
+        val y = 100f
+        // Loop back from cell (0,0) -> (1,0) -> (0,0)
+        val snake = SnakeEntity(
+            id = "loop_snake",
+            displayName = "LOOP",
+            isPlayer = false,
+            skin = SnakeSkins.CYBER_CYAN,
+            headX = cell0X,
+            headY = y,
+            angleRadians = 0f,
+            currentSpeed = ArenaConfig.BASE_SPEED,
+            targetLength = 6f,
+            score = 0,
+            foodEatenCount = 0,
+            segments = mutableListOf(
+                Vec2(cell0X, y),
+                Vec2(cell1X, y),
+                Vec2(cell0X + 20f, y),
+            ),
+        )
+
+        grid.rebuildSnakeGrid(listOf(snake))
+        assertEquals(1, grid.snakeBucketAt(0, 0).size)
+        assertEquals(1, grid.snakeBucketAt(0, 1).size)
+
+        // Rebuild again and ensure cell stamps refresh cleanly on subsequent frames
+        grid.rebuildSnakeGrid(listOf(snake))
+        assertEquals(1, grid.snakeBucketAt(0, 0).size)
+        assertEquals(1, grid.snakeBucketAt(0, 1).size)
+    }
+
+    @Test
+    fun botAiController_reusesCachedInputInstanceWhenBoostUnchanged() {
+        val grid = com.example.game.engine.ArenaSpatialGrid()
+        val bot = SnakeEntity(
+            id = "cached_bot",
+            displayName = "CACHE",
+            isPlayer = false,
+            skin = SnakeSkins.CYBER_CYAN,
+            headX = 3500f,
+            headY = 3500f,
+            angleRadians = 0f,
+            currentSpeed = ArenaConfig.BASE_SPEED,
+            targetLength = 20f,
+            score = 100,
+            foodEatenCount = 0,
+            segments = MutableList(12) { idx -> Vec2(3500f - idx * ArenaConfig.SEGMENT_SPACING, 3500f) },
+        )
+        val world = object : com.example.game.engine.ArenaWorldView {
+            override val arenaWidth = ArenaConfig.ARENA_WIDTH
+            override val arenaHeight = ArenaConfig.ARENA_HEIGHT
+            override val foodOrbs = emptyList<FoodOrb>()
+            override val snakes = listOf(bot)
+            override val spatialGrid = grid
+        }
+        grid.rebuildSnakeGrid(world.snakes)
+
+        // EASY difficulty evaluates every 4 frames; slot 0 reevaluates on frame 4, skips frames 1..3 & 5..7
+        val controller = com.example.game.engine.BotAiController(
+            personality = com.example.game.model.BotPersonality.SCAVENGER,
+            difficulty = BotDifficulty.EASY,
+            botSlot = 3, // initial frameCounter=3 -> first call increments to 4 (evaluates)
+            random = kotlin.random.Random(7),
+        )
+        val evaluated = controller.sampleInput(bot, world, 0.016f)
+        val skipped1 = controller.sampleInput(bot, world, 0.016f)
+        val skipped2 = controller.sampleInput(bot, world, 0.016f)
+
+        assertTrue("Non-reevaluated frame should reuse exact ControlInput instance", skipped1 === evaluated)
+        assertTrue("Subsequent non-reevaluated frame should reuse exact ControlInput instance", skipped2 === evaluated)
     }
 }

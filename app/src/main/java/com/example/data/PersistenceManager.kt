@@ -198,82 +198,56 @@ class PersistenceManager(
         }
     }
 
-    suspend fun purchaseSkin(skin: SnakeSkin): PurchaseValidationResult {
-        var result: PurchaseValidationResult = PurchaseValidationResult.InvalidCost(skin.id, skin.priceSparks)
-        dataStore.edit { prefs ->
-            val unlocked = (prefs[KEY_UNLOCKED_SKINS] ?: emptySet()) + SnakeSkins.CYBER_CYAN.id
-            val balance = prefs[KEY_SPARKS_BALANCE] ?: SparksEconomy.INITIAL_STARTER_SPARKS
-            val validation = economyManager.validatePurchase(
-                itemId = skin.id,
-                priceSparks = skin.priceSparks,
-                isAlreadyOwned = skin.id in unlocked,
-                currentBalance = balance,
-            )
-            result = validation
-            when (validation) {
-                is PurchaseValidationResult.AlreadyOwned -> {
-                    prefs[KEY_EQUIPPED_SKIN] = skin.id
-                }
-                is PurchaseValidationResult.Valid -> {
-                    prefs[KEY_SPARKS_BALANCE] = validation.remainingBalance
-                    prefs[KEY_UNLOCKED_SKINS] = unlocked + skin.id
-                    prefs[KEY_EQUIPPED_SKIN] = skin.id
-                }
-                is PurchaseValidationResult.InsufficientFunds,
-                is PurchaseValidationResult.InvalidCost -> Unit
-            }
-        }
-        return result
-    }
+    suspend fun purchaseSkin(skin: SnakeSkin): PurchaseValidationResult = purchaseCosmetic(
+        itemId = skin.id,
+        priceSparks = skin.priceSparks,
+        defaultUnlockedId = SnakeSkins.CYBER_CYAN.id,
+        unlockedKey = KEY_UNLOCKED_SKINS,
+        equippedKey = KEY_EQUIPPED_SKIN,
+    )
 
-    suspend fun purchaseTrail(trail: TrailStyle): PurchaseValidationResult {
-        var result: PurchaseValidationResult = PurchaseValidationResult.InvalidCost(trail.id, trail.priceSparks)
-        dataStore.edit { prefs ->
-            val unlocked = (prefs[KEY_UNLOCKED_TRAILS] ?: emptySet()) + TrailStyle.CLASSIC_GLOW.id
-            val balance = prefs[KEY_SPARKS_BALANCE] ?: SparksEconomy.INITIAL_STARTER_SPARKS
-            val validation = economyManager.validatePurchase(
-                itemId = trail.id,
-                priceSparks = trail.priceSparks,
-                isAlreadyOwned = trail.id in unlocked,
-                currentBalance = balance,
-            )
-            result = validation
-            when (validation) {
-                is PurchaseValidationResult.AlreadyOwned -> {
-                    prefs[KEY_EQUIPPED_TRAIL] = trail.id
-                }
-                is PurchaseValidationResult.Valid -> {
-                    prefs[KEY_SPARKS_BALANCE] = validation.remainingBalance
-                    prefs[KEY_UNLOCKED_TRAILS] = unlocked + trail.id
-                    prefs[KEY_EQUIPPED_TRAIL] = trail.id
-                }
-                is PurchaseValidationResult.InsufficientFunds,
-                is PurchaseValidationResult.InvalidCost -> Unit
-            }
-        }
-        return result
-    }
+    suspend fun purchaseTrail(trail: TrailStyle): PurchaseValidationResult = purchaseCosmetic(
+        itemId = trail.id,
+        priceSparks = trail.priceSparks,
+        defaultUnlockedId = TrailStyle.CLASSIC_GLOW.id,
+        unlockedKey = KEY_UNLOCKED_TRAILS,
+        equippedKey = KEY_EQUIPPED_TRAIL,
+    )
 
-    suspend fun purchaseEye(eye: EyeStyle): PurchaseValidationResult {
-        var result: PurchaseValidationResult = PurchaseValidationResult.InvalidCost(eye.id, eye.priceSparks)
+    suspend fun purchaseEye(eye: EyeStyle): PurchaseValidationResult = purchaseCosmetic(
+        itemId = eye.id,
+        priceSparks = eye.priceSparks,
+        defaultUnlockedId = EyeStyle.CYBER_ROUND.id,
+        unlockedKey = KEY_UNLOCKED_EYES,
+        equippedKey = KEY_EQUIPPED_EYE,
+    )
+
+    private suspend fun purchaseCosmetic(
+        itemId: String,
+        priceSparks: Int,
+        defaultUnlockedId: String,
+        unlockedKey: Preferences.Key<Set<String>>,
+        equippedKey: Preferences.Key<String>,
+    ): PurchaseValidationResult {
+        var result: PurchaseValidationResult = PurchaseValidationResult.InvalidCost(itemId, priceSparks)
         dataStore.edit { prefs ->
-            val unlocked = (prefs[KEY_UNLOCKED_EYES] ?: emptySet()) + EyeStyle.CYBER_ROUND.id
+            val unlocked = (prefs[unlockedKey] ?: emptySet()) + defaultUnlockedId
             val balance = prefs[KEY_SPARKS_BALANCE] ?: SparksEconomy.INITIAL_STARTER_SPARKS
             val validation = economyManager.validatePurchase(
-                itemId = eye.id,
-                priceSparks = eye.priceSparks,
-                isAlreadyOwned = eye.id in unlocked,
+                itemId = itemId,
+                priceSparks = priceSparks,
+                isAlreadyOwned = itemId in unlocked,
                 currentBalance = balance,
             )
             result = validation
             when (validation) {
                 is PurchaseValidationResult.AlreadyOwned -> {
-                    prefs[KEY_EQUIPPED_EYE] = eye.id
+                    prefs[equippedKey] = itemId
                 }
                 is PurchaseValidationResult.Valid -> {
                     prefs[KEY_SPARKS_BALANCE] = validation.remainingBalance
-                    prefs[KEY_UNLOCKED_EYES] = unlocked + eye.id
-                    prefs[KEY_EQUIPPED_EYE] = eye.id
+                    prefs[unlockedKey] = unlocked + itemId
+                    prefs[equippedKey] = itemId
                 }
                 is PurchaseValidationResult.InsufficientFunds,
                 is PurchaseValidationResult.InvalidCost -> Unit

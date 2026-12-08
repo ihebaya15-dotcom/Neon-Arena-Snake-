@@ -444,83 +444,67 @@ class GameViewModel(
         }
     }
 
-    fun purchaseOrEquipSkin(skin: SnakeSkin) {
-        when (val validation = economyManager.validateSkinPurchase(skin, _uiState.value.progress)) {
-            is PurchaseValidationResult.AlreadyOwned -> selectSkin(skin)
-            is PurchaseValidationResult.InsufficientFunds -> emitInsufficientFunds(validation)
-            is PurchaseValidationResult.InvalidCost -> Unit
-            is PurchaseValidationResult.Valid -> {
-                if (persistenceManager != null) {
-                    viewModelScope.launch {
-                        handleRepositoryValidation(persistenceManager.purchaseSkin(skin))
-                    }
-                } else {
-                    playPurchaseSuccessFeedback()
-                    _uiState.update { state ->
-                        val p = state.progress
-                        state.copy(
-                            storeValidationFeedback = null,
-                            progress = p.copy(
-                                sparksBalance = validation.remainingBalance,
-                                unlockedSkinIds = p.unlockedSkinIds + skin.id,
-                                equippedSkinId = skin.id,
-                            ),
-                        )
-                    }
-                }
-            }
-        }
-    }
+    fun purchaseOrEquipSkin(skin: SnakeSkin) = purchaseOrEquipCosmetic(
+        validate = { economyManager.validateSkinPurchase(skin, it) },
+        equipOwned = { selectSkin(skin) },
+        persistPurchase = { pm -> pm.purchaseSkin(skin) },
+        applyOfflinePurchase = { progress, remainingBalance ->
+            progress.copy(
+                sparksBalance = remainingBalance,
+                unlockedSkinIds = progress.unlockedSkinIds + skin.id,
+                equippedSkinId = skin.id,
+            )
+        },
+    )
 
-    fun purchaseOrEquipTrail(trail: TrailStyle) {
-        when (val validation = economyManager.validateTrailPurchase(trail, _uiState.value.progress)) {
-            is PurchaseValidationResult.AlreadyOwned -> selectTrail(trail)
-            is PurchaseValidationResult.InsufficientFunds -> emitInsufficientFunds(validation)
-            is PurchaseValidationResult.InvalidCost -> Unit
-            is PurchaseValidationResult.Valid -> {
-                if (persistenceManager != null) {
-                    viewModelScope.launch {
-                        handleRepositoryValidation(persistenceManager.purchaseTrail(trail))
-                    }
-                } else {
-                    playPurchaseSuccessFeedback()
-                    _uiState.update { state ->
-                        val p = state.progress
-                        state.copy(
-                            storeValidationFeedback = null,
-                            progress = p.copy(
-                                sparksBalance = validation.remainingBalance,
-                                unlockedTrailIds = p.unlockedTrailIds + trail.id,
-                                equippedTrailId = trail.id,
-                            ),
-                        )
-                    }
-                }
-            }
-        }
-    }
+    fun purchaseOrEquipTrail(trail: TrailStyle) = purchaseOrEquipCosmetic(
+        validate = { economyManager.validateTrailPurchase(trail, it) },
+        equipOwned = { selectTrail(trail) },
+        persistPurchase = { pm -> pm.purchaseTrail(trail) },
+        applyOfflinePurchase = { progress, remainingBalance ->
+            progress.copy(
+                sparksBalance = remainingBalance,
+                unlockedTrailIds = progress.unlockedTrailIds + trail.id,
+                equippedTrailId = trail.id,
+            )
+        },
+    )
 
-    fun purchaseOrEquipEye(eye: EyeStyle) {
-        when (val validation = economyManager.validateEyePurchase(eye, _uiState.value.progress)) {
-            is PurchaseValidationResult.AlreadyOwned -> selectEye(eye)
+    fun purchaseOrEquipEye(eye: EyeStyle) = purchaseOrEquipCosmetic(
+        validate = { economyManager.validateEyePurchase(eye, it) },
+        equipOwned = { selectEye(eye) },
+        persistPurchase = { pm -> pm.purchaseEye(eye) },
+        applyOfflinePurchase = { progress, remainingBalance ->
+            progress.copy(
+                sparksBalance = remainingBalance,
+                unlockedEyeIds = progress.unlockedEyeIds + eye.id,
+                equippedEyeId = eye.id,
+            )
+        },
+    )
+
+    private inline fun purchaseOrEquipCosmetic(
+        validate: (PlayerProgress) -> PurchaseValidationResult,
+        crossinline equipOwned: () -> Unit,
+        crossinline persistPurchase: suspend (PersistenceManager) -> PurchaseValidationResult,
+        crossinline applyOfflinePurchase: (PlayerProgress, Int) -> PlayerProgress,
+    ) {
+        when (val validation = validate(_uiState.value.progress)) {
+            is PurchaseValidationResult.AlreadyOwned -> equipOwned()
             is PurchaseValidationResult.InsufficientFunds -> emitInsufficientFunds(validation)
             is PurchaseValidationResult.InvalidCost -> Unit
             is PurchaseValidationResult.Valid -> {
-                if (persistenceManager != null) {
+                val pm = persistenceManager
+                if (pm != null) {
                     viewModelScope.launch {
-                        handleRepositoryValidation(persistenceManager.purchaseEye(eye))
+                        handleRepositoryValidation(persistPurchase(pm))
                     }
                 } else {
                     playPurchaseSuccessFeedback()
                     _uiState.update { state ->
-                        val p = state.progress
                         state.copy(
                             storeValidationFeedback = null,
-                            progress = p.copy(
-                                sparksBalance = validation.remainingBalance,
-                                unlockedEyeIds = p.unlockedEyeIds + eye.id,
-                                equippedEyeId = eye.id,
-                            ),
+                            progress = applyOfflinePurchase(state.progress, validation.remainingBalance),
                         )
                     }
                 }
@@ -567,9 +551,7 @@ class GameViewModel(
                 val awarded = persistenceManager.claimChallengeReward(challengeId)
                 if (awarded > 0) {
                     playUiCue(SoundCue.CHALLENGE_CLAIM)
-                    if (_uiState.value.progress.isMusicEnabled) {
-                        musicController?.triggerDuck(420L)
-                    }
+                    duckMusicForCue(SoundCue.CHALLENGE_CLAIM)
                 }
             }
         } else {
@@ -577,9 +559,7 @@ class GameViewModel(
                 val p = state.progress
                 if (ChallengeCatalog.evaluateOne(challenge, p).isClaimable) {
                     playUiCue(SoundCue.CHALLENGE_CLAIM)
-                    if (p.isMusicEnabled) {
-                        musicController?.triggerDuck(420L)
-                    }
+                    duckMusicForCue(SoundCue.CHALLENGE_CLAIM, p)
                     state.copy(
                         progress = p.copy(
                             sparksBalance = p.sparksBalance + challenge.rewardSparks,
@@ -824,26 +804,36 @@ class GameViewModel(
         }
     }
 
+    private fun duckMusicForCue(
+        cue: SoundCue,
+        progress: PlayerProgress = _uiState.value.progress,
+    ) {
+        if (!progress.isMusicEnabled || progress.backgroundMusicVolume <= 0.001f) return
+        val durationMs = when (cue) {
+            SoundCue.GAME_OVER -> 650L
+            SoundCue.ELIMINATION -> 460L
+            SoundCue.BOOSTER_COLLECT,
+            SoundCue.CHALLENGE_CLAIM,
+            -> 420L
+            SoundCue.BOOST_IGNITION -> 260L
+            else -> 0L
+        }
+        if (durationMs > 0L) {
+            musicController?.triggerDuck(durationMs)
+        }
+    }
+
     private fun flushEngineSoundCues() {
         engine.drainSoundCues(soundCueBuffer)
         if (soundCueBuffer.isEmpty()) return
         val progress = _uiState.value.progress
-        val musicEnabled = progress.isMusicEnabled && progress.backgroundMusicVolume > 0.001f
         val hapticsEnabled = progress.isHapticsEnabled
         for (i in soundCueBuffer.indices) {
             val cue = soundCueBuffer[i]
             if (audioSettingsManager.effectiveVolumeForCue(cue) > 0.001f) {
                 soundPlayer?.play(cue)
             }
-            if (musicEnabled) {
-                when (cue) {
-                    SoundCue.GAME_OVER -> musicController?.triggerDuck(650L)
-                    SoundCue.ELIMINATION -> musicController?.triggerDuck(460L)
-                    SoundCue.BOOSTER_COLLECT -> musicController?.triggerDuck(420L)
-                    SoundCue.BOOST_IGNITION -> musicController?.triggerDuck(260L)
-                    else -> Unit
-                }
-            }
+            duckMusicForCue(cue, progress)
             if (hapticsEnabled) {
                 val haptic = when (cue) {
                     SoundCue.BOOSTER_COLLECT,

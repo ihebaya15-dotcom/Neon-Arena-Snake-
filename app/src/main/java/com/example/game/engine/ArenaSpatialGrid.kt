@@ -27,6 +27,10 @@ class ArenaSpatialGrid(
     @PublishedApi
     internal val snakeBuckets: Array<ArrayList<SnakeEntity>> = Array(totalCells) { ArrayList(4) }
 
+    // Deduplication marks so a snake spanning multiple cells is inserted once per rebuild in O(1)
+    private val cellInsertStamps = IntArray(totalCells)
+    private var insertStamp = 0
+
     // Deduplication marks so a snake spanning multiple cells is yielded only once per query
     private val snakeStampMap = HashMap<String, Int>(16)
     private var queryStamp = 0
@@ -49,9 +53,19 @@ class ArenaSpatialGrid(
         }
         for (sIdx in snakes.indices) {
             val snake = snakes[sIdx]
+            insertStamp += 1
+            if (insertStamp == Int.MAX_VALUE) {
+                cellInsertStamps.fill(0)
+                insertStamp = 1
+            }
+            val stamp = insertStamp
             val segments = snake.segments
             if (segments.isEmpty()) {
-                snakeBuckets[cellIndex(snake.headX, snake.headY)].add(snake)
+                val cIdx = cellIndex(snake.headX, snake.headY)
+                if (cellInsertStamps[cIdx] != stamp) {
+                    cellInsertStamps[cIdx] = stamp
+                    snakeBuckets[cIdx].add(snake)
+                }
                 continue
             }
             var prevCell = -1
@@ -59,9 +73,9 @@ class ArenaSpatialGrid(
                 val seg = segments[i]
                 val cIdx = cellIndex(seg.x, seg.y)
                 if (cIdx != prevCell) {
-                    val bucket = snakeBuckets[cIdx]
-                    if (!bucket.contains(snake)) {
-                        bucket.add(snake)
+                    if (cellInsertStamps[cIdx] != stamp) {
+                        cellInsertStamps[cIdx] = stamp
+                        snakeBuckets[cIdx].add(snake)
                     }
                     prevCell = cIdx
                 }

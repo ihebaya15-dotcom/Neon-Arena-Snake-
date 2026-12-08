@@ -63,7 +63,11 @@ class BotAiController(
             isNearBoundary(snake, world)
 
         if (!shouldReevaluate) {
-            return cachedInput.copy(isBoostActive = boostHoldTimerSec > 0f)
+            val boostActive = boostHoldTimerSec > 0f
+            if (cachedInput.isBoostActive != boostActive) {
+                cachedInput = cachedInput.copy(isBoostActive = boostActive)
+            }
+            return cachedInput
         }
 
         val lookAhead = if (snake.isBoosting) 355f else 245f

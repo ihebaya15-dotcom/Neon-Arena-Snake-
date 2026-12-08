@@ -248,10 +248,6 @@ class SoundManager(
 
         val rate = playbackRateForCue(cue, nowMs)
         soundPool.play(sampleId, volume, volume, priorityForCue(cue), 0, rate)
-
-        if (shouldDuckForCue(cue)) {
-            triggerDuck(duckDurationForCue(cue))
-        }
     }
 
     fun release() {
@@ -525,26 +521,6 @@ class SoundManager(
         SoundCue.BOOST_BLOCKED,
         -> 2
         else -> 1
-    }
-
-    private fun shouldDuckForCue(cue: SoundCue): Boolean = when (cue) {
-        SoundCue.ELIMINATION,
-        SoundCue.GAME_OVER,
-        SoundCue.BOOSTER_COLLECT,
-        SoundCue.BOOST_IGNITION,
-        SoundCue.CHALLENGE_CLAIM,
-        -> true
-        else -> false
-    }
-
-    private fun duckDurationForCue(cue: SoundCue): Long = when (cue) {
-        SoundCue.GAME_OVER -> 650L
-        SoundCue.ELIMINATION -> 460L
-        SoundCue.BOOSTER_COLLECT,
-        SoundCue.CHALLENGE_CLAIM,
-        -> 420L
-        SoundCue.BOOST_IGNITION -> 260L
-        else -> 0L
     }
 
     internal companion object {

@@ -383,12 +383,6 @@ class BotManager(
             BotPersonality.TACTICIAN,
             BotPersonality.SCAVENGER,
             BotPersonality.HUNTER,
-            BotPersonality.SCAVENGER,
-            BotPersonality.SCAVENGER,
-            BotPersonality.TACTICIAN,
-            BotPersonality.SCAVENGER,
-            BotPersonality.HUNTER,
-            BotPersonality.SCAVENGER,
         )
 
         // Medium (17 bots): 9 HUNTER + 4 TACTICIAN + 4 SCAVENGER (~76.5% aggressive)

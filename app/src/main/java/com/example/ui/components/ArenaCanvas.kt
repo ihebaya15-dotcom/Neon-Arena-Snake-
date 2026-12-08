@@ -466,7 +466,7 @@ private fun DrawScope.drawVisibleBoosters(
         // Bright multi-stop neon bloom (non-dark radial halo)
         drawCircle(
             brush = Brush.radialGradient(
-                colors = BoosterHaloColorsByType[booster.type]!!,
+                colors = BoosterHaloColorsByType.getValue(booster.type),
                 center = center,
                 radius = r * 2.15f,
             ),
@@ -477,7 +477,7 @@ private fun DrawScope.drawVisibleBoosters(
         // Luminous neon orb core (vibrant bright neon gradient, no dark fill)
         drawCircle(
             brush = Brush.radialGradient(
-                colors = BoosterCoreColorsByType[booster.type]!!,
+                colors = BoosterCoreColorsByType.getValue(booster.type),
                 center = center,
                 radius = r,
             ),
