@@ -13,8 +13,17 @@ object ArenaConfig {
     const val FOOD_EAT_RADIUS = 26f
 
     const val LOOT_ORB_RADIUS = 13.0f
-    const val LOOT_ORB_POINTS = 55
+    const val LOOT_ORB_POINTS = 80
     const val LOOT_ORB_GROWTH = 1.35f
+
+    const val NATURAL_ORB_SMALL_POINTS = 5
+    const val NATURAL_ORB_SMALL_GROWTH = 0.35f
+    const val NATURAL_ORB_MEDIUM_POINTS = 12
+    const val NATURAL_ORB_MEDIUM_GROWTH = 0.72f
+    const val NATURAL_ORB_LARGE_POINTS = 25
+    const val NATURAL_ORB_LARGE_GROWTH = 1.25f
+    const val BOOST_DROP_ORB_POINTS = 3
+    const val BOOST_DROP_ORB_GROWTH = 0.25f
 
     const val BASE_SPEED = 250f
     const val MIN_ANALOG_SPEED_FACTOR = 0.72f
@@ -32,6 +41,11 @@ object ArenaConfig {
     const val BOOST_PELLET_DROP_INTERVAL_SEC = 0.16f
     const val MAX_DELTA_TIME_SEC = 0.05f
 
+    // Calm Wall Proximity Warning
+    const val WALL_WARNING_DISTANCE = 450f
+    const val WALL_PULSE_INTERVAL_MAX_SEC = 0.90f
+    const val WALL_PULSE_INTERVAL_MIN_SEC = 0.52f
+
     // Phase 2: Bots & Combat (Default Hard baseline; active values scale via DifficultyTuning)
     const val MIN_BOT_COUNT = 18
     const val TARGET_BOT_COUNT = 20
@@ -41,7 +55,9 @@ object ArenaConfig {
     const val BOT_MIN_DIST_FROM_PLAYER = 950f
     const val BOT_MIN_DIST_FROM_OTHER_HEAD = 360f
     const val COMBAT_HITBOX_SCALE = 0.80f
-    const val ELIMINATION_BONUS_POINTS = 100
+    const val ELIMINATION_BONUS_POINTS = 220
+    const val ELIMINATION_VICTIM_SCORE_SHARE = 0.20f
+    const val LEADER_BOUNTY_BASE_MULTIPLIER = 2
 
     // Temporary Arena Boosters (player-only pickups)
     const val TARGET_BOOSTER_COUNT = 8

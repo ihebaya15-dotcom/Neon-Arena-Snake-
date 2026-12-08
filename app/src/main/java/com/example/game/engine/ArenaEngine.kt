@@ -76,6 +76,7 @@ class ArenaEngine(
     private var wasPlayerBoostingLastFrame: Boolean = false
     private var lastFoodSoundWorldTimeSec: Float = -10f
     private var lastLootSoundWorldTimeSec: Float = -10f
+    private var wallProximityCooldownSec: Float = 0f
 
     val playerController = HumanJoystickController()
     val camera = CameraState()
@@ -93,8 +94,11 @@ class ArenaEngine(
     private var cachedBotBlips: List<BotMapBlip> = emptyList()
     private var cachedTopThree: List<LeaderboardEntry> = emptyList()
     private var cachedPlayerRankEntry: LeaderboardEntry? = null
+    private var cachedPlayerRank: Int = Int.MAX_VALUE
     private var foodBlipRefreshCounter: Int = 0
     private var leaderboardRefreshCounter: Int = 0
+
+    override val playerRank: Int get() = cachedPlayerRank
 
     private var latestPlayerKill: KillFeedEvent? = null
     private var killBannerTimerSec: Float = 0f
@@ -143,6 +147,7 @@ class ArenaEngine(
         wasPlayerBoostingLastFrame = false
         lastFoodSoundWorldTimeSec = -10f
         lastLootSoundWorldTimeSec = -10f
+        wallProximityCooldownSec = 0f
         playerController.reset()
 
         _snakes.clear()
@@ -420,6 +425,7 @@ class ArenaEngine(
         }
 
         cameraController.update(camera, player, dt)
+        updatePlayerWallProximityAudio(player, dt)
         if (player.isBoosting && !wasPlayerBoostingLastFrame) {
             pendingSoundCues.add(SoundCue.BOOST_IGNITION)
         }
@@ -528,6 +534,7 @@ class ArenaEngine(
         killer: SnakeEntity?,
         player: SnakeEntity,
     ) {
+        val wasVictimLeader = victim.isLeader
         victim.isAlive = false
         convertBodyToLoot(victim)
         spawnDeathParticles(victim)
@@ -550,14 +557,21 @@ class ArenaEngine(
                 }
             }
             killer.eliminationsCount += 1
+            val baseBonus = if (wasVictimLeader) {
+                ArenaConfig.ELIMINATION_BONUS_POINTS * ArenaConfig.LEADER_BOUNTY_BASE_MULTIPLIER
+            } else {
+                ArenaConfig.ELIMINATION_BONUS_POINTS
+            }
+            val victimShare = (victim.score.coerceAtLeast(0) * ArenaConfig.ELIMINATION_VICTIM_SCORE_SHARE).toInt()
             val scoreMultiplier = if (killer.isPlayer && hasPlayerBooster(ArenaBoosterType.SCORE_2X)) 2 else 1
-            val bonusPoints = ArenaConfig.ELIMINATION_BONUS_POINTS * scoreMultiplier
+            val bonusPoints = (baseBonus + victimShare) * scoreMultiplier
             killer.score += bonusPoints
             if (killer.isPlayer) {
                 latestPlayerKill = KillFeedEvent(
                     id = nextKillEventId++,
                     victimName = victim.displayName,
                     rewardPoints = bonusPoints,
+                    isLeaderBounty = wasVictimLeader,
                 )
                 killBannerTimerSec = 2.4f
                 pendingSoundCues.add(SoundCue.ELIMINATION)
@@ -647,12 +661,14 @@ class ArenaEngine(
 
         val top3 = ArrayList<LeaderboardEntry>(3)
         var playerEntry: LeaderboardEntry? = null
+        var currentPlayerRank = Int.MAX_VALUE
         val botMapList = ArrayList<BotMapBlip>(_snakes.size)
 
         for (rankIdx in sortedLeaderboardBuffer.indices) {
             val snake = sortedLeaderboardBuffer[rankIdx]
             val rank = rankIdx + 1
             if (snake.isPlayer) {
+                currentPlayerRank = rank
                 if (rank < bestRankAchieved) {
                     bestRankAchieved = rank
                 }
@@ -691,6 +707,7 @@ class ArenaEngine(
             }
         }
 
+        cachedPlayerRank = currentPlayerRank
         cachedTopThree = top3
         cachedPlayerRankEntry = playerEntry
         cachedBotBlips = botMapList
@@ -726,12 +743,12 @@ class ArenaEngine(
         val blips = ArrayList<MiniMapBlip>(400)
         for (i in _foodOrbs.indices) {
             val orb = _foodOrbs[i]
-            if (orb.isLootDrop || orb.points >= 25 || (orb.id and 1) == 0) {
+            if (orb.isLootDrop || orb.points >= ArenaConfig.NATURAL_ORB_MEDIUM_POINTS || (orb.id and 1) == 0) {
                 blips.add(
                     MiniMapBlip(
                         normX = (orb.x / arenaWidth).coerceIn(0f, 1f),
                         normY = (orb.y / arenaHeight).coerceIn(0f, 1f),
-                        isLargeOrb = orb.isLootDrop || orb.points >= 50,
+                        isLargeOrb = orb.isLootDrop || orb.points >= ArenaConfig.NATURAL_ORB_LARGE_POINTS,
                     ),
                 )
             }
@@ -1063,6 +1080,27 @@ class ArenaEngine(
         }
     }
 
+    private fun updatePlayerWallProximityAudio(player: SnakeEntity, dt: Float) {
+        val margin = player.headRadius * 0.85f
+        val nearestWallDist = minOf(
+            player.headX - margin,
+            arenaWidth - margin - player.headX,
+            player.headY - margin,
+            arenaHeight - margin - player.headY,
+        ).coerceAtLeast(0f)
+
+        if (nearestWallDist > ArenaConfig.WALL_WARNING_DISTANCE) {
+            wallProximityCooldownSec = 0f
+            return
+        }
+
+        wallProximityCooldownSec -= dt
+        if (wallProximityCooldownSec <= 0f) {
+            pendingSoundCues.add(SoundCue.WALL_PROXIMITY)
+            wallProximityCooldownSec = wallPulseIntervalForDistance(nearestWallDist)
+        }
+    }
+
     private fun isOutsideArena(snake: SnakeEntity): Boolean {
         val margin = snake.headRadius * 0.85f
         return snake.headX - margin <= 0f ||
@@ -1081,5 +1119,13 @@ class ArenaEngine(
 
     companion object {
         const val PLAYER_ID = "local_player"
+
+        internal fun wallPulseIntervalForDistance(nearestWallDist: Float): Float {
+            val threshold = ArenaConfig.WALL_WARNING_DISTANCE
+            if (nearestWallDist >= threshold) return ArenaConfig.WALL_PULSE_INTERVAL_MAX_SEC
+            val closeness = (1f - (nearestWallDist / threshold)).coerceIn(0f, 1f)
+            return ArenaConfig.WALL_PULSE_INTERVAL_MAX_SEC -
+                (ArenaConfig.WALL_PULSE_INTERVAL_MAX_SEC - ArenaConfig.WALL_PULSE_INTERVAL_MIN_SEC) * closeness
+        }
     }
 }

@@ -68,8 +68,8 @@ class FoodSpawner(
             x = clampedX,
             y = clampedY,
             radius = 5.5f,
-            points = 6,
-            growthValue = 0.25f,
+            points = ArenaConfig.BOOST_DROP_ORB_POINTS,
+            growthValue = ArenaConfig.BOOST_DROP_ORB_GROWTH,
             colorIndex = colorIndex,
             pulsePhase = random.nextFloat() * (2f * PI.toFloat()),
             isBoostDrop = true,
@@ -103,9 +103,21 @@ class FoodSpawner(
     private fun createRandomNaturalOrb(): FoodOrb {
         val roll = random.nextFloat()
         val (radius, points, growth) = when {
-            roll < 0.65f -> Triple(6.5f, 10, 0.35f)
-            roll < 0.90f -> Triple(10.0f, 25, 0.75f)
-            else -> Triple(14.0f, 50, 1.35f)
+            roll < 0.65f -> Triple(
+                6.5f,
+                ArenaConfig.NATURAL_ORB_SMALL_POINTS,
+                ArenaConfig.NATURAL_ORB_SMALL_GROWTH,
+            )
+            roll < 0.90f -> Triple(
+                10.0f,
+                ArenaConfig.NATURAL_ORB_MEDIUM_POINTS,
+                ArenaConfig.NATURAL_ORB_MEDIUM_GROWTH,
+            )
+            else -> Triple(
+                14.0f,
+                ArenaConfig.NATURAL_ORB_LARGE_POINTS,
+                ArenaConfig.NATURAL_ORB_LARGE_GROWTH,
+            )
         }
         val margin = ArenaConfig.FOOD_SPAWN_MARGIN
         val x = margin + random.nextFloat() * (ArenaConfig.ARENA_WIDTH - margin * 2f)

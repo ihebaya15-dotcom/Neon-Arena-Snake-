@@ -15,6 +15,7 @@ interface ArenaWorldView {
     val foodOrbs: List<FoodOrb>
     val snakes: List<SnakeEntity>
     val spatialGrid: ArenaSpatialGrid
+    val playerRank: Int get() = Int.MAX_VALUE
 }
 
 /**

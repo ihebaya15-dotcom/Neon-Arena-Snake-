@@ -11,6 +11,7 @@
     <string name="hud_leaderboard_title">المتصدرون</string>
     <string name="hud_player_label">أنت</string>
     <string name="hud_kill_banner">تم إقصاء %1$s (+%2$d)</string>
+    <string name="hud_leader_bounty_banner">تم إسقاط المتصدر %1$s (+%2$d)</string>
     <string name="hud_spawn_shield">درع البداية</string>
     <string name="hud_minimap_cd">خريطة الساحة المصغرة</string>
     <string name="joystick_hint">اسحب للتوجيه • ضع إصبعاً آخر في أي مكان للتسريع</string>
@@ -34,10 +35,11 @@
     <string name="game_over_replay">العب مجدداً</string>
     <string name="game_over_change_skin">تغيير المظهر</string>
     <string name="pause_title">اللعبة متوقفة مؤقتاً</string>
-    <string name="pause_subtitle">تم تجميد الساحة تلقائياً لحماية تقدمك</string>
+    <string name="pause_subtitle">تم تجميد الساحة لحماية تقدمك — استأنف أو عد للقائمة</string>
     <string name="pause_resume">استئناف اللعب</string>
     <string name="pause_exit_to_lobby">العودة إلى القائمة</string>
     <string name="cd_back_to_lobby">العودة للقائمة الرئيسية</string>
+    <string name="cd_pause_game">إيقاف اللعبة مؤقتاً</string>
     <string name="cd_sound_mute">كتم الصوت</string>
     <string name="cd_sound_unmute">تشغيل الصوت</string>
     <string name="cd_open_settings">فتح الإعدادات</string>

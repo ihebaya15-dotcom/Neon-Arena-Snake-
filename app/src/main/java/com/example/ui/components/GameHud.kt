@@ -32,10 +32,10 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.EmojiEvents
+import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material3.Icon
@@ -84,7 +84,7 @@ import kotlin.math.ceil
 fun GameHud(
     snapshot: ArenaHudSnapshot,
     accentColor: Color,
-    onBackToLobby: () -> Unit,
+    onPauseGame: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     Column(
@@ -109,17 +109,17 @@ fun GameHud(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     IconButton(
-                        onClick = onBackToLobby,
+                        onClick = onPauseGame,
                         modifier = Modifier
                             .size(48.dp)
                             .clip(CircleShape)
                             .background(HudGlassSurface)
                             .border(1.dp, HudBorderStroke, CircleShape)
-                            .testTag("exit_to_lobby_button"),
+                            .testTag("pause_game_button"),
                     ) {
                         Icon(
-                            imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
-                            contentDescription = stringResource(R.string.cd_back_to_lobby),
+                            imageVector = Icons.Rounded.Pause,
+                            contentDescription = stringResource(R.string.cd_pause_game),
                             tint = TextPrimary,
                         )
                     }
@@ -245,23 +245,45 @@ fun GameHud(
                 exit = fadeOut() + slideOutVertically { -it / 2 },
             ) {
                 if (killEvent != null) {
-                    Box(
+                    val isLeaderBounty = killEvent.isLeaderBounty
+                    val bannerColor = if (isLeaderBounty) SolarGold else ToxicLime
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
                         modifier = Modifier
                             .padding(top = 4.dp)
                             .clip(RoundedCornerShape(14.dp))
-                            .background(ToxicLime.copy(alpha = 0.22f))
-                            .border(1.dp, ToxicLime.copy(alpha = 0.8f), RoundedCornerShape(14.dp))
+                            .background(bannerColor.copy(alpha = if (isLeaderBounty) 0.24f else 0.22f))
+                            .border(
+                                width = if (isLeaderBounty) 1.2.dp else 1.dp,
+                                color = bannerColor.copy(alpha = if (isLeaderBounty) 0.9f else 0.8f),
+                                shape = RoundedCornerShape(14.dp),
+                            )
                             .padding(horizontal = 14.dp, vertical = 5.dp)
                             .testTag("kill_feed_banner"),
                     ) {
+                        if (isLeaderBounty) {
+                            Icon(
+                                imageVector = Icons.Rounded.EmojiEvents,
+                                contentDescription = null,
+                                tint = SolarGold,
+                                modifier = Modifier
+                                    .size(16.dp)
+                                    .testTag("leader_bounty_icon"),
+                            )
+                        }
                         Text(
                             text = stringResource(
-                                R.string.hud_kill_banner,
+                                if (isLeaderBounty) {
+                                    R.string.hud_leader_bounty_banner
+                                } else {
+                                    R.string.hud_kill_banner
+                                },
                                 killEvent.victimName,
                                 killEvent.rewardPoints,
                             ),
                             style = MaterialTheme.typography.labelLarge,
-                            color = ToxicLime,
+                            color = bannerColor,
                         )
                     }
                 }
@@ -435,28 +457,28 @@ private fun LeaderboardCard(
     accentColor: Color,
 ) {
     Column(
-        verticalArrangement = Arrangement.spacedBy(3.dp),
+        verticalArrangement = Arrangement.spacedBy(2.dp),
         modifier = Modifier
-            .widthIn(min = 156.dp, max = 190.dp)
-            .clip(RoundedCornerShape(14.dp))
-            .background(HudGlassSurface)
-            .border(1.dp, HudBorderStroke, RoundedCornerShape(14.dp))
-            .padding(horizontal = 10.dp, vertical = 7.dp)
+            .widthIn(min = 136.dp, max = 166.dp)
+            .clip(RoundedCornerShape(12.dp))
+            .background(HudGlassSurface.copy(alpha = 0.44f))
+            .border(1.dp, HudBorderStroke.copy(alpha = 0.28f), RoundedCornerShape(12.dp))
+            .padding(horizontal = 8.dp, vertical = 5.dp)
             .testTag("leaderboard_card"),
     ) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(5.dp),
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
         ) {
             Icon(
                 imageVector = Icons.Rounded.EmojiEvents,
                 contentDescription = null,
                 tint = SolarGold,
-                modifier = Modifier.size(14.dp),
+                modifier = Modifier.size(12.dp),
             )
             Text(
                 text = stringResource(R.string.hud_leaderboard_title),
-                style = MaterialTheme.typography.labelSmall,
+                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp, lineHeight = 12.sp),
                 color = TextSecondary,
             )
         }
@@ -473,7 +495,7 @@ private fun LeaderboardCard(
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(1.dp)
-                    .background(HudBorderStroke),
+                    .background(HudBorderStroke.copy(alpha = 0.28f)),
             )
             LeaderboardRow(
                 entry = playerRankEntry,
@@ -495,32 +517,32 @@ private fun LeaderboardRow(
     ) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(5.dp),
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
             modifier = Modifier.weight(1f),
         ) {
             Text(
                 text = "#${entry.rank}",
-                style = MaterialTheme.typography.labelSmall,
+                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp, lineHeight = 13.sp),
                 color = if (entry.rank == 1) SolarGold else TextSecondary,
             )
             Box(
                 modifier = Modifier
-                    .size(7.dp)
+                    .size(6.dp)
                     .clip(CircleShape)
                     .background(highlightColor),
             )
             Text(
                 text = if (entry.isPlayer) stringResource(R.string.hud_player_label) else entry.displayName,
-                style = MaterialTheme.typography.bodyMedium.copy(fontSize = 12.sp),
+                style = MaterialTheme.typography.bodyMedium.copy(fontSize = 11.sp, lineHeight = 13.sp),
                 color = if (entry.isPlayer) highlightColor else TextPrimary,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
         }
-        Spacer(modifier = Modifier.width(6.dp))
+        Spacer(modifier = Modifier.width(5.dp))
         Text(
             text = entry.score.toString(),
-            style = MaterialTheme.typography.labelSmall,
+            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp, lineHeight = 13.sp),
             color = if (entry.isPlayer) highlightColor else TextSecondary,
         )
     }
@@ -547,7 +569,7 @@ private fun GameHudPreview() {
                     ),
                 ),
                 accentColor = NeonCyan,
-                onBackToLobby = {},
+                onPauseGame = {},
             )
         }
     }

@@ -33,6 +33,7 @@ import com.example.ui.theme.ArenaDeepNavy
 import com.example.ui.theme.DangerCrimson
 import com.example.ui.theme.GridLineBlue
 import com.example.ui.theme.GridMajorBlue
+import com.example.ui.theme.NeonBlue
 import com.example.ui.theme.NeonCyan
 import com.example.ui.theme.PlasmaMagenta
 import com.example.ui.theme.SolarGold
@@ -43,8 +44,10 @@ import java.util.EnumMap
 import kotlin.math.ceil
 import kotlin.math.cos
 import kotlin.math.floor
+import kotlin.math.hypot
 import kotlin.math.roundToInt
 import kotlin.math.sin
+import kotlin.random.Random
 
 private val OrbPalette = listOf(
     NeonCyan,
@@ -140,6 +143,188 @@ internal fun isCircleInView(
     y >= viewTop - pad &&
     y <= viewBottom + pad
 
+private val CosmicDustColors = arrayOf(
+    Color(0xFF4F7CFF).copy(alpha = 0.13f),
+    UltravioletPulse.copy(alpha = 0.12f),
+    NeonBlue.copy(alpha = 0.14f),
+    NeonCyan.copy(alpha = 0.10f),
+    Color(0xFFA5B4FC).copy(alpha = 0.16f),
+    Color(0xFFC4B5FD).copy(alpha = 0.18f),
+)
+
+private class StarDustSpec(
+    val normX: Float,
+    val normY: Float,
+    val parallaxFactor: Float,
+    val radiusPx: Float,
+    val color: Color,
+    val haloColor: Color,
+    val hasHalo: Boolean,
+)
+
+private val ParallaxStarSpecs: Array<StarDustSpec> = run {
+    val rng = Random(0x5EED_57A2)
+    Array(64) { idx ->
+        val isMidLayer = idx >= 42
+        val color = CosmicDustColors[idx % CosmicDustColors.size]
+        val radiusPx = if (isMidLayer) {
+            1.9f + rng.nextFloat() * 1.3f
+        } else {
+            1.1f + rng.nextFloat() * 1.1f
+        }
+        StarDustSpec(
+            normX = rng.nextFloat(),
+            normY = rng.nextFloat(),
+            parallaxFactor = if (isMidLayer) 0.34f else 0.16f,
+            radiusPx = radiusPx,
+            color = color,
+            haloColor = color.copy(alpha = color.alpha * 0.38f),
+            hasHalo = isMidLayer && (idx % 3 == 0),
+        )
+    }
+}
+
+internal fun wrapParallaxCoord(
+    normCoord: Float,
+    cameraWorld: Float,
+    parallaxFactor: Float,
+    viewSpan: Float,
+    margin: Float = 60f,
+): Float {
+    val tileSpan = (viewSpan + margin * 2f).coerceAtLeast(1f)
+    val raw = (normCoord * tileSpan - cameraWorld * parallaxFactor) % tileSpan
+    val wrapped = if (raw < 0f) raw + tileSpan else raw
+    return wrapped - margin
+}
+
+private class EdgeSpeedLineSpec(
+    val isRightSide: Boolean,
+    val edgeOffsetFrac: Float,
+    val yNorm: Float,
+    val lengthFrac: Float,
+    val strokeWidth: Float,
+    val speed: Float,
+    val phase: Float,
+    val baseAlpha: Float,
+    val useGlowTint: Boolean,
+)
+
+private val EdgeSpeedLineSpecs: Array<EdgeSpeedLineSpec> = run {
+    val rng = Random(0xB005_71E5)
+    Array(18) { idx ->
+        EdgeSpeedLineSpec(
+            isRightSide = idx % 2 == 1,
+            edgeOffsetFrac = 0.085f + rng.nextFloat() * 0.060f, // strictly outer 8.5%..14.5% strips
+            yNorm = 0.07f + rng.nextFloat() * 0.86f,
+            lengthFrac = 0.045f + rng.nextFloat() * 0.045f,
+            strokeWidth = 1.6f + rng.nextFloat() * 1.5f,
+            speed = 2.7f + rng.nextFloat() * 2.1f,
+            phase = rng.nextFloat(),
+            baseAlpha = 0.24f + rng.nextFloat() * 0.18f,
+            useGlowTint = idx % 3 != 0,
+        )
+    }
+}
+
+internal class BoostSpeedLineState {
+    var intensity: Float = 0f
+        private set
+    private var lastWorldTimeSec: Float = -1f
+
+    fun step(isBoosting: Boolean, worldTimeSec: Float): Float {
+        val dt = if (lastWorldTimeSec < 0f || worldTimeSec < lastWorldTimeSec) {
+            0.016f
+        } else {
+            (worldTimeSec - lastWorldTimeSec).coerceIn(0f, 0.05f)
+        }
+        lastWorldTimeSec = worldTimeSec
+
+        val target = if (isBoosting) 1f else 0f
+        val rate = if (isBoosting) 7.5f else 4.5f
+        intensity = when {
+            intensity < target -> (intensity + rate * dt).coerceAtMost(1f)
+            intensity > target -> (intensity - rate * dt).coerceAtLeast(0f)
+            else -> intensity
+        }
+        return intensity
+    }
+}
+
+internal fun edgeSpeedLineAlpha(
+    progress: Float,
+    intensity: Float,
+    baseAlpha: Float,
+): Float {
+    val envelope = (progress * 5f).coerceAtMost(1f) * ((1f - progress) * 2.85f).coerceAtMost(1f)
+    return (baseAlpha * envelope.coerceAtLeast(0f) * intensity).coerceIn(0f, 0.55f)
+}
+
+private val WarmAmberWallGlow = Color(0xFFFFCA62)
+private val WallEdgeGlowColors = listOf(
+    WarmAmberWallGlow.copy(alpha = 0.24f),
+    WarmAmberWallGlow.copy(alpha = 0.10f),
+    Color.Transparent,
+)
+private val WallEdgeGlowColorsReversed = listOf(
+    Color.Transparent,
+    WarmAmberWallGlow.copy(alpha = 0.10f),
+    WarmAmberWallGlow.copy(alpha = 0.24f),
+)
+
+internal fun wallProximityIntensity(
+    distanceFromWall: Float,
+    warningDistance: Float = ArenaConfig.WALL_WARNING_DISTANCE,
+): Float {
+    if (warningDistance <= 0f || distanceFromWall >= warningDistance) return 0f
+    val linear = (1f - (distanceFromWall / warningDistance)).coerceIn(0f, 1f)
+    return linear * (0.35f + 0.65f * linear)
+}
+
+private class WallGlowBrushCache {
+    private var cachedWidth: Float = -1f
+    private var cachedHeight: Float = -1f
+    var edgeThicknessX: Float = 0f
+        private set
+    var edgeThicknessY: Float = 0f
+        private set
+    var leftBrush: Brush? = null
+        private set
+    var rightBrush: Brush? = null
+        private set
+    var topBrush: Brush? = null
+        private set
+    var bottomBrush: Brush? = null
+        private set
+
+    fun ensureForSize(width: Float, height: Float) {
+        if (leftBrush != null && cachedWidth == width && cachedHeight == height) return
+        cachedWidth = width
+        cachedHeight = height
+        edgeThicknessX = (width * 0.16f).coerceIn(48f, 140f)
+        edgeThicknessY = (height * 0.12f).coerceIn(48f, 140f)
+        leftBrush = Brush.horizontalGradient(
+            colors = WallEdgeGlowColors,
+            startX = 0f,
+            endX = edgeThicknessX,
+        )
+        rightBrush = Brush.horizontalGradient(
+            colors = WallEdgeGlowColorsReversed,
+            startX = width - edgeThicknessX,
+            endX = width,
+        )
+        topBrush = Brush.verticalGradient(
+            colors = WallEdgeGlowColors,
+            startY = 0f,
+            endY = edgeThicknessY,
+        )
+        bottomBrush = Brush.verticalGradient(
+            colors = WallEdgeGlowColorsReversed,
+            startY = height - edgeThicknessY,
+            endY = height,
+        )
+    }
+}
+
 @Composable
 fun ArenaCanvas(
     engine: ArenaEngine,
@@ -176,6 +361,8 @@ fun ArenaCanvas(
     }
     val reusablePath = remember { Path() }
     val backdropCache = remember { BackdropBrushCache() }
+    val boostSpeedLineState = remember { BoostSpeedLineState() }
+    val wallGlowCache = remember { WallGlowBrushCache() }
     val arenaCorners = remember(engine.arenaWidth, engine.arenaHeight) {
         listOf(
             Offset(0f, 0f),
@@ -196,6 +383,12 @@ fun ArenaCanvas(
         val zoom = cam.zoom
         val screenCenterX = size.width * 0.5f
         val screenCenterY = size.height * 0.5f
+
+        // Subtle multi-depth parallax cosmic dust behind all world entities
+        drawParallaxStarfield(
+            cameraX = cam.x,
+            cameraY = cam.y,
+        )
 
         val halfWorldW = screenCenterX / zoom
         val halfWorldH = screenCenterY / zoom
@@ -289,6 +482,189 @@ fun ArenaCanvas(
                 viewRight = viewRight,
                 viewTop = viewTop,
                 viewBottom = viewBottom,
+            )
+        }
+
+        // Player-skin-tinted edge speed lines during boost (smoothly fades out when boost ends)
+        val player = engine.playerSnake
+        val boostIntensity = boostSpeedLineState.step(
+            isBoosting = player?.isAlive == true && player.isBoosting,
+            worldTimeSec = engine.worldTimeSeconds,
+        )
+        if (boostIntensity > 0.005f && player != null) {
+            drawBoostSpeedLines(
+                primaryColor = player.skin.primaryColor,
+                glowColor = player.skin.glowColor,
+                worldTimeSec = engine.worldTimeSeconds,
+                intensity = boostIntensity,
+            )
+        }
+
+        // Calm pale-amber glow on the screen edge matching nearby arena wall(s)
+        if (player != null && player.isAlive) {
+            drawWallProximityEdgeGlow(
+                player = player,
+                arenaWidth = engine.arenaWidth,
+                arenaHeight = engine.arenaHeight,
+                cache = wallGlowCache,
+            )
+        }
+    }
+}
+
+private fun DrawScope.drawWallProximityEdgeGlow(
+    player: SnakeEntity,
+    arenaWidth: Float,
+    arenaHeight: Float,
+    cache: WallGlowBrushCache,
+) {
+    val margin = player.headRadius * 0.85f
+    val leftIntensity = wallProximityIntensity((player.headX - margin).coerceAtLeast(0f))
+    val rightIntensity = wallProximityIntensity((arenaWidth - margin - player.headX).coerceAtLeast(0f))
+    val topIntensity = wallProximityIntensity((player.headY - margin).coerceAtLeast(0f))
+    val bottomIntensity = wallProximityIntensity((arenaHeight - margin - player.headY).coerceAtLeast(0f))
+
+    if (leftIntensity <= 0.005f &&
+        rightIntensity <= 0.005f &&
+        topIntensity <= 0.005f &&
+        bottomIntensity <= 0.005f
+    ) {
+        return
+    }
+
+    val width = size.width
+    val height = size.height
+    if (width <= 1f || height <= 1f) return
+    cache.ensureForSize(width, height)
+
+    if (leftIntensity > 0.005f) {
+        cache.leftBrush?.let { brush ->
+            drawRect(
+                brush = brush,
+                topLeft = Offset.Zero,
+                size = Size(cache.edgeThicknessX, height),
+                alpha = leftIntensity,
+            )
+        }
+    }
+    if (rightIntensity > 0.005f) {
+        cache.rightBrush?.let { brush ->
+            drawRect(
+                brush = brush,
+                topLeft = Offset(width - cache.edgeThicknessX, 0f),
+                size = Size(cache.edgeThicknessX, height),
+                alpha = rightIntensity,
+            )
+        }
+    }
+    if (topIntensity > 0.005f) {
+        cache.topBrush?.let { brush ->
+            drawRect(
+                brush = brush,
+                topLeft = Offset.Zero,
+                size = Size(width, cache.edgeThicknessY),
+                alpha = topIntensity,
+            )
+        }
+    }
+    if (bottomIntensity > 0.005f) {
+        cache.bottomBrush?.let { brush ->
+            drawRect(
+                brush = brush,
+                topLeft = Offset(0f, height - cache.edgeThicknessY),
+                size = Size(width, cache.edgeThicknessY),
+                alpha = bottomIntensity,
+            )
+        }
+    }
+}
+
+private fun DrawScope.drawParallaxStarfield(
+    cameraX: Float,
+    cameraY: Float,
+) {
+    val width = size.width
+    val height = size.height
+    for (i in ParallaxStarSpecs.indices) {
+        val star = ParallaxStarSpecs[i]
+        val x = wrapParallaxCoord(star.normX, cameraX, star.parallaxFactor, width)
+        val y = wrapParallaxCoord(star.normY, cameraY, star.parallaxFactor, height)
+        val center = Offset(x, y)
+        if (star.hasHalo) {
+            drawCircle(
+                color = star.haloColor,
+                radius = star.radiusPx * 2.4f,
+                center = center,
+            )
+        }
+        drawCircle(
+            color = star.color,
+            radius = star.radiusPx,
+            center = center,
+        )
+    }
+}
+
+private fun DrawScope.drawBoostSpeedLines(
+    primaryColor: Color,
+    glowColor: Color,
+    worldTimeSec: Float,
+    intensity: Float,
+) {
+    val width = size.width
+    val height = size.height
+    if (width <= 1f || height <= 1f) return
+    val centerX = width * 0.5f
+    val centerY = height * 0.5f
+    val travelSpan = width * 0.075f
+    val maxDim = size.maxDimension
+
+    for (i in EdgeSpeedLineSpecs.indices) {
+        val spec = EdgeSpeedLineSpecs[i]
+        val rawProgress = (worldTimeSec * spec.speed + spec.phase) % 1f
+        val progress = if (rawProgress < 0f) rawProgress + 1f else rawProgress
+        val lineAlpha = edgeSpeedLineAlpha(progress, intensity, spec.baseAlpha)
+        if (lineAlpha <= 0.004f) continue
+
+        val anchorX = if (spec.isRightSide) {
+            width * (1f - spec.edgeOffsetFrac)
+        } else {
+            width * spec.edgeOffsetFrac
+        }
+        val anchorY = height * spec.yNorm
+        val dx = anchorX - centerX
+        val dy = anchorY - centerY
+        val dist = hypot(dx, dy).coerceAtLeast(1f)
+        val ux = dx / dist
+        val uy = dy / dist
+
+        val travel = progress * travelSpan
+        val streakLen = maxDim * spec.lengthFrac * (0.55f + 0.45f * progress)
+        val start = Offset(anchorX + ux * travel, anchorY + uy * travel)
+        val end = Offset(anchorX + ux * (travel + streakLen), anchorY + uy * (travel + streakLen))
+        val tintColor = if (spec.useGlowTint) glowColor else primaryColor
+
+        drawLine(
+            color = primaryColor.copy(alpha = lineAlpha * 0.42f),
+            start = start,
+            end = end,
+            strokeWidth = spec.strokeWidth * 2.2f,
+            cap = StrokeCap.Round,
+        )
+        drawLine(
+            color = tintColor.copy(alpha = lineAlpha),
+            start = start,
+            end = end,
+            strokeWidth = spec.strokeWidth,
+            cap = StrokeCap.Round,
+        )
+        if (spec.speed > 3.6f) {
+            drawLine(
+                color = Color.White.copy(alpha = lineAlpha * 0.62f),
+                start = start,
+                end = end,
+                strokeWidth = spec.strokeWidth * 0.45f,
+                cap = StrokeCap.Round,
             )
         }
     }

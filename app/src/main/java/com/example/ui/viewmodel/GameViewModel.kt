@@ -848,6 +848,7 @@ class GameViewModel(
                     SoundCue.UI_TAP,
                     SoundCue.STORE_PURCHASE,
                     SoundCue.CHALLENGE_CLAIM,
+                    SoundCue.WALL_PROXIMITY,
                     -> null
                 }
                 if (haptic != null) {

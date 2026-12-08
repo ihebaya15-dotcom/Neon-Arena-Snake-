@@ -90,6 +90,7 @@ fun SoundCue.audioCategory(): AudioCategory = when (this) {
     SoundCue.BOOST_BLOCKED,
     SoundCue.ELIMINATION,
     SoundCue.GAME_OVER,
+    SoundCue.WALL_PROXIMITY,
     -> AudioCategory.GAME_EVENTS
 }
 

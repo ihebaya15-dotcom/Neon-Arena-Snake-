@@ -116,6 +116,7 @@ class SoundManager(
         soundIds[SoundCue.UI_TAP] = soundPool.load(appContext, R.raw.sfx_ui_tap, 1)
         soundIds[SoundCue.STORE_PURCHASE] = soundPool.load(appContext, R.raw.sfx_store_purchase, 1)
         soundIds[SoundCue.CHALLENGE_CLAIM] = soundPool.load(appContext, R.raw.sfx_challenge_claim, 1)
+        soundIds[SoundCue.WALL_PROXIMITY] = soundPool.load(appContext, R.raw.sfx_wall_proximity, 1)
 
         if (isMusicEnabled) {
             syncMusicPlayback()
@@ -476,6 +477,7 @@ class SoundManager(
         SoundCue.LOOT_EAT -> 75L
         SoundCue.UI_TAP -> 45L
         SoundCue.BOOST_BLOCKED -> 350L
+        SoundCue.WALL_PROXIMITY -> 420L
         else -> 0L
     }
 
@@ -508,6 +510,7 @@ class SoundManager(
         SoundCue.UI_TAP -> 0.42f
         SoundCue.STORE_PURCHASE -> 0.80f
         SoundCue.CHALLENGE_CLAIM -> 0.84f
+        SoundCue.WALL_PROXIMITY -> 0.36f
     }
 
     private fun priorityForCue(cue: SoundCue): Int = when (cue) {

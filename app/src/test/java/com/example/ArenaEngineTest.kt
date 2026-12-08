@@ -2117,4 +2117,386 @@ class ArenaEngineTest {
         assertTrue("Non-reevaluated frame should reuse exact ControlInput instance", skipped1 === evaluated)
         assertTrue("Subsequent non-reevaluated frame should reuse exact ControlInput instance", skipped2 === evaluated)
     }
+
+    @Test
+    fun parallaxStarfield_wrapsSmoothlyWithinViewportMarginAndScalesWithDepth() {
+        val viewSpan = 1080f
+        val margin = 60f
+
+        val farAt0 = com.example.ui.components.wrapParallaxCoord(0.5f, cameraWorld = 0f, parallaxFactor = 0.16f, viewSpan = viewSpan, margin = margin)
+        val farAt100 = com.example.ui.components.wrapParallaxCoord(0.5f, cameraWorld = 100f, parallaxFactor = 0.16f, viewSpan = viewSpan, margin = margin)
+        val midAt100 = com.example.ui.components.wrapParallaxCoord(0.5f, cameraWorld = 100f, parallaxFactor = 0.34f, viewSpan = viewSpan, margin = margin)
+
+        // Mid depth layer scrolls faster than far depth layer for the same camera delta
+        assertTrue((farAt0 - farAt100) in 15.9f..16.1f)
+        assertTrue((farAt0 - midAt100) in 33.9f..34.1f)
+
+        // Coordinates always wrap cleanly inside [-margin, viewSpan + margin) even for large/negative camera positions
+        val wrappedLarge = com.example.ui.components.wrapParallaxCoord(0.25f, cameraWorld = 6950f, parallaxFactor = 0.34f, viewSpan = viewSpan, margin = margin)
+        val wrappedNeg = com.example.ui.components.wrapParallaxCoord(0.25f, cameraWorld = -420f, parallaxFactor = 0.16f, viewSpan = viewSpan, margin = margin)
+        assertTrue(wrappedLarge >= -margin && wrappedLarge < viewSpan + margin)
+        assertTrue(wrappedNeg >= -margin && wrappedNeg < viewSpan + margin)
+    }
+
+    @Test
+    fun boostSpeedLineState_rampsUpAndFadesSmoothlyWithoutSnap() {
+        val state = com.example.ui.components.BoostSpeedLineState()
+        assertEquals(0f, state.intensity, 0.0001f)
+
+        // Ramps up smoothly over time while boosting
+        val step1 = state.step(isBoosting = true, worldTimeSec = 1.00f)
+        val step2 = state.step(isBoosting = true, worldTimeSec = 1.04f)
+        assertTrue(step1 > 0f && step1 < 1f)
+        assertTrue(step2 > step1)
+
+        // Reaches full intensity cleanly
+        var t = 1.04f
+        repeat(10) {
+            t += 0.04f
+            state.step(isBoosting = true, worldTimeSec = t)
+        }
+        assertEquals(1f, state.intensity, 0.0001f)
+
+        // Freezes cleanly when world time is paused
+        val frozen = state.step(isBoosting = false, worldTimeSec = t)
+        assertEquals(1f, frozen, 0.0001f)
+
+        // Fades smoothly back to 0 when boost stops and time advances
+        val fade1 = state.step(isBoosting = false, worldTimeSec = t + 0.04f)
+        assertTrue(fade1 in 0.01f..0.99f)
+        repeat(12) {
+            t += 0.04f
+            state.step(isBoosting = false, worldTimeSec = t)
+        }
+        assertEquals(0f, state.intensity, 0.0001f)
+
+        // Edge alpha envelope starts & ends soft and stays bounded
+        assertEquals(0f, com.example.ui.components.edgeSpeedLineAlpha(0f, 1f, 0.4f), 0.0001f)
+        assertTrue(com.example.ui.components.edgeSpeedLineAlpha(0.4f, 1f, 0.4f) > 0.2f)
+        assertEquals(0f, com.example.ui.components.edgeSpeedLineAlpha(1f, 1f, 0.4f), 0.0001f)
+    }
+
+    @Test
+    fun wallProximity_pulsesAtCalmAdaptiveCadenceAndDoesNotDuckMusic() {
+        // 1. Category & interval curve checks
+        assertEquals(AudioCategory.GAME_EVENTS, SoundCue.WALL_PROXIMITY.audioCategory())
+        val outerInterval = ArenaEngine.wallPulseIntervalForDistance(ArenaConfig.WALL_WARNING_DISTANCE)
+        val midInterval = ArenaEngine.wallPulseIntervalForDistance(ArenaConfig.WALL_WARNING_DISTANCE * 0.5f)
+        val innerInterval = ArenaEngine.wallPulseIntervalForDistance(20f)
+        assertEquals(ArenaConfig.WALL_PULSE_INTERVAL_MAX_SEC, outerInterval, 0.0001f)
+        assertTrue(midInterval < outerInterval && innerInterval < midInterval)
+        assertTrue(innerInterval >= ArenaConfig.WALL_PULSE_INTERVAL_MIN_SEC)
+
+        // 2. Engine emits calm spaced pulses only while inside 450u warning distance
+        val engine = ArenaEngine()
+        engine.startNewGame(SnakeSkins.CYBER_CYAN, currentBestScore = 0, spawnBots = false)
+        val player = engine.playerSnake!!
+        val cues = mutableListOf<SoundCue>()
+
+        // Safely away from walls -> no WALL_PROXIMITY pulse
+        engine.step(0.05f)
+        engine.drainSoundCues(cues)
+        assertFalse(SoundCue.WALL_PROXIMITY in cues)
+
+        // Enter warning zone near left wall (margin ~14.45 -> dist ~360u < 450u), heading North parallel to wall
+        player.headX = 375f
+        player.headY = 3500f
+        player.angleRadians = (-kotlin.math.PI / 2.0).toFloat()
+        cues.clear()
+        engine.step(0.03f)
+        engine.drainSoundCues(cues)
+        assertEquals(1, cues.count { it == SoundCue.WALL_PROXIMITY })
+
+        // Subsequent short frame (~100ms total) must stay silent due to calm ~0.82s spacing
+        cues.clear()
+        repeat(3) {
+            engine.step(0.03f)
+        }
+        engine.drainSoundCues(cues)
+        assertEquals(0, cues.count { it == SoundCue.WALL_PROXIMITY })
+
+        // Advance past ~0.85s -> emits second spaced pulse
+        repeat(30) {
+            engine.step(0.03f)
+        }
+        engine.drainSoundCues(cues)
+        assertTrue(cues.count { it == SoundCue.WALL_PROXIMITY } >= 1)
+
+        // Move back safely away from walls -> pulses stop immediately
+        player.headX = 2500f
+        cues.clear()
+        repeat(40) {
+            engine.step(0.03f)
+        }
+        engine.drainSoundCues(cues)
+        assertFalse(SoundCue.WALL_PROXIMITY in cues)
+
+        // 3. ViewModel routing plays WALL_PROXIMITY when GAME_EVENTS > 0, respects mute, and never triggers ducking
+        val played = mutableListOf<SoundCue>()
+        val ducks = mutableListOf<Long>()
+        val viewModel = GameViewModel(
+            persistenceManager = null,
+            soundPlayer = SoundPlayer { cue -> played.add(cue) },
+            musicController = object : BackgroundMusicController {
+                override fun setMusicEnabled(enabled: Boolean) = Unit
+                override fun selectTrack(track: MusicTrack) = Unit
+                override fun setScene(scene: AudioScene) = Unit
+                override fun triggerDuck(durationMs: Long) {
+                    ducks.add(durationMs)
+                }
+            },
+        )
+        viewModel.startGame(BotDifficulty.EASY)
+        val vmPlayer = viewModel.engine.playerSnake!!
+        vmPlayer.headX = 360f
+        vmPlayer.headY = 3500f
+        vmPlayer.angleRadians = (-kotlin.math.PI / 2.0).toFloat()
+        played.clear()
+        ducks.clear()
+
+        viewModel.stepSimulation(0.03f)
+        assertTrue(SoundCue.WALL_PROXIMITY in played)
+        assertTrue("WALL_PROXIMITY must NOT trigger music ducking", ducks.isEmpty())
+
+        // Respects GAME_EVENTS category volume = 0f
+        viewModel.setAudioCategoryVolume(AudioCategory.GAME_EVENTS, 0f)
+        played.clear()
+        repeat(35) {
+            viewModel.stepSimulation(0.03f)
+        }
+        assertFalse(SoundCue.WALL_PROXIMITY in played)
+    }
+
+    @Test
+    fun wallProximityEdgeGlow_scalesCalmlyWithinWarningDistance() {
+        assertEquals(0f, com.example.ui.components.wallProximityIntensity(600f), 0.0001f)
+        assertEquals(0f, com.example.ui.components.wallProximityIntensity(ArenaConfig.WALL_WARNING_DISTANCE), 0.0001f)
+
+        val mid = com.example.ui.components.wallProximityIntensity(225f)
+        val near = com.example.ui.components.wallProximityIntensity(45f)
+        val touch = com.example.ui.components.wallProximityIntensity(0f)
+
+        assertTrue(mid > 0.25f && mid < 0.50f)
+        assertTrue(near > mid && near < touch)
+        assertEquals(1f, touch, 0.0001f)
+    }
+
+    @Test
+    fun combatRebalance_naturalOrbsLoweredAndLootRaised() {
+        val spawner = com.example.game.engine.FoodSpawner(kotlin.random.Random(42))
+        val orbs = mutableListOf<FoodOrb>()
+        spawner.populateInitialFood(orbs, targetFoodCount = 300)
+
+        val naturalPoints = orbs.map { it.points }.toSet()
+        assertEquals(
+            setOf(
+                ArenaConfig.NATURAL_ORB_SMALL_POINTS,
+                ArenaConfig.NATURAL_ORB_MEDIUM_POINTS,
+                ArenaConfig.NATURAL_ORB_LARGE_POINTS,
+            ),
+            naturalPoints,
+        )
+        assertEquals(5, ArenaConfig.NATURAL_ORB_SMALL_POINTS)
+        assertEquals(12, ArenaConfig.NATURAL_ORB_MEDIUM_POINTS)
+        assertEquals(25, ArenaConfig.NATURAL_ORB_LARGE_POINTS)
+
+        val boostOrb = spawner.createBoostDropOrb(1000f, 1000f, 0)
+        assertEquals(ArenaConfig.BOOST_DROP_ORB_POINTS, boostOrb.points)
+        assertTrue(boostOrb.points < ArenaConfig.NATURAL_ORB_SMALL_POINTS)
+
+        val lootOrb = spawner.createLootOrb(1000f, 1000f, 0)
+        assertEquals(80, lootOrb.points)
+        assertTrue(lootOrb.points > ArenaConfig.NATURAL_ORB_LARGE_POINTS * 3)
+    }
+
+    @Test
+    fun eliminationRewards_includeVictimShareLeaderBountyAndFullScore2xMultiplier() {
+        val engine = ArenaEngine(foodSpawner = com.example.game.engine.FoodSpawner(kotlin.random.Random(101)))
+        engine.startNewGame(SnakeSkins.CYBER_CYAN, currentBestScore = 0, spawnBots = false)
+        val player = engine.playerSnake!!
+        player.spawnProtectionSec = 0f
+        (engine.foodOrbs as MutableList<FoodOrb>).clear()
+        engine.spatialGrid.rebuildFoodGrid(engine.foodOrbs)
+
+        fun spawnStaticHeadingVictim(id: String, name: String, score: Int, isLeader: Boolean, segIndex: Int): SnakeEntity {
+            (engine.foodOrbs as MutableList<FoodOrb>).clear()
+            engine.spatialGrid.rebuildFoodGrid(engine.foodOrbs)
+            val targetSeg = player.segments[segIndex]
+            val segs = MutableList(16) { idx -> Vec2(targetSeg.x - 10f - idx * 13.5f, targetSeg.y) }
+            return SnakeEntity(
+                id = id,
+                displayName = name,
+                isPlayer = false,
+                skin = SnakeSkins.SOLAR_GOLD,
+                headX = targetSeg.x - 10f,
+                headY = targetSeg.y,
+                angleRadians = 0f,
+                currentSpeed = ArenaConfig.BASE_SPEED,
+                targetLength = 16f,
+                score = score,
+                foodEatenCount = 0,
+                spawnProtectionSec = 0f,
+                isLeader = isLeader,
+                segments = segs,
+            ).also { bot ->
+                engine.registerSnake(
+                    bot,
+                    object : SnakeController {
+                        override fun sampleInput(
+                            snake: SnakeEntity,
+                            world: com.example.game.engine.ArenaWorldView,
+                            dtSeconds: Float,
+                        ): ControlInput = ControlInput(1f, 0f, false)
+                    },
+                )
+            }
+        }
+
+        // 1. Standard non-leader kill: 220 + 20% of 500 (=100) = 320
+        spawnStaticHeadingVictim("victim_regular", "BOT-REG", score = 500, isLeader = false, segIndex = 4)
+        repeat(4) { engine.step(0.03f) }
+        assertEquals(320, player.score)
+        val regularHud = engine.buildHudSnapshot()
+        assertEquals(320, regularHud.latestPlayerKill?.rewardPoints)
+        assertEquals(false, regularHud.latestPlayerKill?.isLeaderBounty)
+
+        // 2. Leader (#1) kill without SCORE_2X: (220 * 2) + 20% of 1000 (=200) = 640
+        val beforeLeaderKill = player.score
+        spawnStaticHeadingVictim("victim_leader", "KING-1", score = 1000, isLeader = true, segIndex = 9)
+        repeat(4) { engine.step(0.03f) }
+        assertEquals(beforeLeaderKill + 640, player.score)
+        val leaderHud = engine.buildHudSnapshot()
+        assertEquals(640, leaderHud.latestPlayerKill?.rewardPoints)
+        assertEquals(true, leaderHud.latestPlayerKill?.isLeaderBounty)
+
+        // 3. Leader (#1) kill WITH SCORE_2X: ((220 * 2) + 20% of 500 (=100)) * 2 = 1080
+        engine.spawnBoosterPickup(ArenaBoosterType.SCORE_2X, player.headX, player.headY - 6f)
+        engine.step(0.03f)
+        assertTrue(engine.hasPlayerBooster(ArenaBoosterType.SCORE_2X))
+
+        val beforeDoubleLeaderKill = player.score
+        spawnStaticHeadingVictim("victim_leader_2x", "APEX-1", score = 500, isLeader = true, segIndex = 14)
+        repeat(4) { engine.step(0.03f) }
+        assertEquals(beforeDoubleLeaderKill + 1080, player.score)
+        val doubleLeaderHud = engine.buildHudSnapshot()
+        assertEquals(1080, doubleLeaderHud.latestPlayerKill?.rewardPoints)
+        assertEquals(true, doubleLeaderHud.latestPlayerKill?.isLeaderBounty)
+    }
+
+    @Test
+    fun hunterBot_escalatesPriorityWhenPlayerReachesTopThreeOrLeader() {
+        val grid = com.example.game.engine.ArenaSpatialGrid()
+        val segCount = 20
+        val hunter = SnakeEntity(
+            id = "hunter_rank_probe",
+            displayName = "HUNTER",
+            isPlayer = false,
+            skin = SnakeSkins.PLASMA_MAGENTA,
+            headX = 3000f,
+            headY = 3500f,
+            angleRadians = 0f,
+            currentSpeed = ArenaConfig.BASE_SPEED,
+            targetLength = segCount.toFloat(),
+            score = 200,
+            foodEatenCount = 0,
+            spawnProtectionSec = 0f,
+            personality = com.example.game.model.BotPersonality.HUNTER,
+            segments = MutableList(segCount) { idx -> Vec2(3000f - idx * ArenaConfig.SEGMENT_SPACING, 3500f) },
+        )
+        val rivalBot = SnakeEntity(
+            id = "bot_rival_south",
+            displayName = "RIVAL-S",
+            isPlayer = false,
+            skin = SnakeSkins.TOXIC_LIME,
+            headX = 3000f,
+            headY = 3880f,
+            angleRadians = 0f,
+            currentSpeed = ArenaConfig.BASE_SPEED,
+            targetLength = 20f,
+            score = 150,
+            foodEatenCount = 0,
+            spawnProtectionSec = 0f,
+            segments = MutableList(20) { idx -> Vec2(3000f - idx * ArenaConfig.SEGMENT_SPACING, 3880f) },
+        )
+        val player = SnakeEntity(
+            id = "local_player",
+            displayName = "أنت",
+            isPlayer = true,
+            skin = SnakeSkins.CYBER_CYAN,
+            headX = 3380f,
+            headY = 3500f,
+            angleRadians = (-kotlin.math.PI / 2.0).toFloat(),
+            currentSpeed = ArenaConfig.BASE_SPEED,
+            targetLength = 20f,
+            score = 150,
+            foodEatenCount = 0,
+            spawnProtectionSec = 0f,
+            segments = MutableList(20) { idx -> Vec2(3380f, 3500f + idx * ArenaConfig.SEGMENT_SPACING) },
+        )
+
+        var simulatedRank = 1
+        val world = object : com.example.game.engine.ArenaWorldView {
+            override val arenaWidth = ArenaConfig.ARENA_WIDTH
+            override val arenaHeight = ArenaConfig.ARENA_HEIGHT
+            override val foodOrbs = emptyList<FoodOrb>()
+            override val snakes = listOf(hunter, rivalBot, player)
+            override val spatialGrid = grid
+            override val playerRank: Int get() = simulatedRank
+        }
+        grid.rebuildFoodGrid(world.foodOrbs)
+        grid.rebuildSnakeGrid(world.snakes)
+
+        // When player is #1 Leader even on EASY, 1.20 * 0.82 = 0.984 < 1.0 so hunter locks onto equidistant East player
+        val easyHunter = com.example.game.engine.BotAiController(
+            personality = com.example.game.model.BotPersonality.HUNTER,
+            botSlot = 1,
+            difficulty = BotDifficulty.EASY,
+            random = kotlin.random.Random(3),
+        )
+        val leaderInput = easyHunter.sampleInput(hunter, world, 0.016f)
+        assertTrue(
+            "EASY hunter should pivot to #1 Leader East player (vectorX=${leaderInput.vectorX})",
+            leaderInput.vectorX > 0.5f,
+        )
+
+        // On MEDIUM, Top-3 extends HUNTER sense radius beyond base 900u (960u < 900 * 1.12 = 1008u)
+        player.headX = 3960f
+        player.headY = 3500f
+        player.segments.forEachIndexed { idx, seg ->
+            seg.x = 3960f
+            seg.y = 3500f + idx * ArenaConfig.SEGMENT_SPACING
+        }
+        grid.rebuildSnakeGrid(listOf(hunter, player))
+        val mediumWorld = object : com.example.game.engine.ArenaWorldView {
+            override val arenaWidth = ArenaConfig.ARENA_WIDTH
+            override val arenaHeight = ArenaConfig.ARENA_HEIGHT
+            override val foodOrbs = emptyList<FoodOrb>()
+            override val snakes = listOf(hunter, player)
+            override val spatialGrid = grid
+            override val playerRank: Int get() = simulatedRank
+        }
+
+        simulatedRank = 6
+        val medOutsideTop3 = com.example.game.engine.BotAiController(
+            personality = com.example.game.model.BotPersonality.HUNTER,
+            botSlot = 2,
+            difficulty = BotDifficulty.MEDIUM,
+            random = kotlin.random.Random(7),
+        )
+        val outsideInput = medOutsideTop3.sampleInput(hunter, mediumWorld, 0.016f)
+        assertFalse("Outside Top-3 at 960u should not engage intercept boost", outsideInput.isBoostActive)
+
+        simulatedRank = 2
+        val medInsideTop3 = com.example.game.engine.BotAiController(
+            personality = com.example.game.model.BotPersonality.HUNTER,
+            botSlot = 2,
+            difficulty = BotDifficulty.MEDIUM,
+            random = kotlin.random.Random(7),
+        )
+        val top3Input = medInsideTop3.sampleInput(hunter, mediumWorld, 0.016f)
+        assertTrue(
+            "Top-3 player at 960u should fall inside extended MEDIUM hunter intercept sense range (vectorX=${top3Input.vectorX})",
+            top3Input.vectorX > 0.7f,
+        )
+    }
 }

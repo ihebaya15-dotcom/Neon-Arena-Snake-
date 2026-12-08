@@ -118,11 +118,11 @@ fun GameScreen(
                 onSecondFingerBoostChanged = viewModel::onSecondFingerBoostHeldChanged,
             )
 
-            // Top HUD (Score, Length, Mini-map, Exit)
+            // Top HUD (Score, Length, Mini-map, Pause)
             GameHud(
                 snapshot = uiState.hudSnapshot,
                 accentColor = accentColor,
-                onBackToLobby = viewModel::returnToLobby,
+                onPauseGame = viewModel::pauseGame,
                 modifier = Modifier.align(Alignment.TopCenter),
             )
         }
@@ -374,7 +374,7 @@ private fun GameScreenPlayingPreview() {
             GameHud(
                 snapshot = snapshot,
                 accentColor = NeonCyan,
-                onBackToLobby = {},
+                onPauseGame = {},
                 modifier = Modifier.align(Alignment.TopCenter),
             )
         }

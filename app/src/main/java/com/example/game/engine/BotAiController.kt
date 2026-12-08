@@ -103,9 +103,21 @@ class BotAiController(
         }
 
         // Priority 2: Personality Tactical Combat / High-Value Loot
-        queryNearbySnakes(snake, world, radius = difficulty.senseRadius)
+        val hunterRangeBonus = if (personality == BotPersonality.HUNTER && world.playerRank in 1..3) {
+            difficulty.topThreeInterceptRangeBonus
+        } else {
+            1f
+        }
+        val effectiveHunterRange = difficulty.senseRadius * hunterRangeBonus
+        val queryRadius = if (personality == BotPersonality.HUNTER) effectiveHunterRange else difficulty.senseRadius
+        queryNearbySnakes(snake, world, radius = queryRadius)
         val tacticalInput = when (personality) {
-            BotPersonality.HUNTER -> tryHunterIntercept(snake, maxTargetRange = difficulty.senseRadius)
+            BotPersonality.HUNTER -> tryHunterIntercept(
+                snake = snake,
+                playerRank = world.playerRank,
+                baseTargetRange = difficulty.senseRadius,
+                maxTargetRange = effectiveHunterRange,
+            )
             BotPersonality.SCAVENGER -> tryScavengerLootRush(snake, world)
             BotPersonality.TACTICIAN -> tryTacticianManeuver(snake, world)
         }
@@ -205,7 +217,9 @@ class BotAiController(
 
     private fun tryHunterIntercept(
         snake: SnakeEntity,
-        maxTargetRange: Float = difficulty.senseRadius,
+        playerRank: Int,
+        baseTargetRange: Float = difficulty.senseRadius,
+        maxTargetRange: Float = baseTargetRange,
     ): ControlInput? {
         if (snake.segments.size < ArenaConfig.MIN_BOOST_SEGMENT_COUNT + difficulty.minBoostSpareSegments) {
             return null
@@ -213,13 +227,20 @@ class BotAiController(
         var bestTarget: SnakeEntity? = null
         var bestActualDist = maxTargetRange
         var bestEffectiveDist = Float.MAX_VALUE
+        val isPlayerTopThree = playerRank in 1..3
+        val playerRankScale = when (playerRank) {
+            1 -> difficulty.leaderPlayerWeightScale
+            2, 3 -> difficulty.topThreePlayerWeightScale
+            else -> 1.0f
+        }
 
         for (i in nearbySnakesBuffer.indices) {
             val other = nearbySnakesBuffer[i]
             val dx = other.headX - snake.headX
             val dy = other.headY - snake.headY
             val d = hypot(dx, dy)
-            if (d !in 110f..maxTargetRange) continue
+            val targetMaxRange = if (other.isPlayer) maxTargetRange else baseTargetRange
+            if (d !in 110f..targetMaxRange) continue
 
             // Prevent unnatural 180-degree dogpiles on distant targets moving away behind the bot
             if (d > 600f) {
@@ -227,8 +248,12 @@ class BotAiController(
                 if (headingDiff > 2.15f) continue
             }
 
-            // Priority multiplier scales with difficulty for hunting the player
-            val effectiveDist = if (other.isPlayer) d * difficulty.playerPriorityWeight else d
+            // Priority multiplier scales with difficulty and intensifies when the player enters Top 3 / #1
+            val effectiveDist = if (other.isPlayer) {
+                d * difficulty.playerPriorityWeight * playerRankScale
+            } else {
+                d
+            }
             if (effectiveDist < bestEffectiveDist) {
                 bestEffectiveDist = effectiveDist
                 bestActualDist = d
@@ -249,7 +274,12 @@ class BotAiController(
         val desiredAngle = atan2(interceptY - snake.headY, interceptX - snake.headX)
         if (!isAngleSafe(snake, desiredAngle)) return null
 
-        val boostEngageDistance = 540f * difficulty.interceptRangeFactor
+        val targetRangeBonus = if (target.isPlayer && isPlayerTopThree) {
+            difficulty.topThreeInterceptRangeBonus
+        } else {
+            1f
+        }
+        val boostEngageDistance = 540f * difficulty.interceptRangeFactor * targetRangeBonus
         if (bestActualDist < boostEngageDistance &&
             canAffordBoost(snake, reserveSegments = difficulty.minBoostSpareSegments)
         ) {
@@ -324,6 +354,7 @@ class BotAiController(
         }
         val opportunisticIntercept = tryHunterIntercept(
             snake = snake,
+            playerRank = Int.MAX_VALUE,
             maxTargetRange = TACTICIAN_BASE_INTERCEPT_RANGE * difficulty.interceptRangeFactor,
         )
         if (opportunisticIntercept != null) return opportunisticIntercept

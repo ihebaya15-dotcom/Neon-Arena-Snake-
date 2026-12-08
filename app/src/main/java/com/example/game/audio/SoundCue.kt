@@ -16,6 +16,7 @@ enum class SoundCue {
     UI_TAP,
     STORE_PURCHASE,
     CHALLENGE_CLAIM,
+    WALL_PROXIMITY,
 }
 
 fun interface SoundPlayer {
