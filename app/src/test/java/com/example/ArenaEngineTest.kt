@@ -21,6 +21,7 @@ import com.example.game.model.DeathReason
 import com.example.game.model.DifficultyTuning
 import com.example.game.model.EyeStyle
 import com.example.game.model.FoodOrb
+import com.example.game.model.GamePhase
 import com.example.game.model.GameResult
 import com.example.game.model.PathRingBuffer
 import com.example.game.model.PlayerProgress
@@ -30,7 +31,11 @@ import com.example.game.model.SparksEconomy
 import com.example.game.model.TrailStyle
 import com.example.game.model.UiAccentPreset
 import com.example.game.model.Vec2
+import com.example.ui.components.computePreviewSnakePositions
+import com.example.ui.components.isCircleInView
 import com.example.ui.viewmodel.GameViewModel
+import kotlin.math.atan2
+import kotlin.math.cos
 import kotlin.math.hypot
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -1841,5 +1846,195 @@ class ArenaEngineTest {
 
         // Verify balanced 30% automatic ducking factor constant
         assertEquals(0.30f, SoundManager.DUCK_FACTOR, 0.0001f)
+    }
+
+    @Test
+    fun previewSnakePositions_swimsRightToLeftWithHeadToTailWavePropagation() {
+        val width = 400f
+        val height = 200f
+        val phase0 = computePreviewSnakePositions(width, height, wavePhase = 0f)
+        val tail = phase0.first()
+        val neck = phase0[phase0.lastIndex - 1]
+        val head = phase0.last()
+
+        // Tail sits on the right (~82%) and head leads on the left (~20%)
+        assertTrue(tail.x > width * 0.75f)
+        assertTrue(head.x < width * 0.25f)
+        assertTrue(head.x < neck.x)
+
+        // Head angle points toward the left (negative cosine)
+        val headAngle = atan2(head.y - neck.y, head.x - neck.x)
+        assertTrue(cos(headAngle) < -0.5f)
+
+        // Advancing wavePhase shifts bends from head (idx = 17, t = 1) toward tail (idx = 0, t = 0).
+        // Because k = 4.5f and dtIndex = 1/(17), advancing phase by 4.5f / 17 moves head's y to neck!
+        val deltaPhase = 4.5f / 17f
+        val phaseNext = computePreviewSnakePositions(width, height, wavePhase = deltaPhase)
+        assertEquals(phase0[phase0.lastIndex].y, phaseNext[phaseNext.lastIndex - 1].y, 0.01f)
+        assertEquals(phase0[8].y, phaseNext[7].y, 0.01f)
+    }
+
+    @Test
+    fun boostDropAccumulator_isIsolatedPerSnakeWhenMultipleSnakesBoostSimultaneously() {
+        val engine = ArenaEngine()
+        engine.startNewGame(
+            playerSkin = SnakeSkins.CYBER_CYAN,
+            currentBestScore = 0,
+            spawnBots = true,
+            difficulty = BotDifficulty.HARD,
+        )
+
+        val player = engine.playerSnake!!
+        val hunter = engine.snakes.first { !it.isPlayer && it.personality == com.example.game.model.BotPersonality.HUNTER }
+
+        // Ensure both snakes have plenty of segments (both targetLength and segments list)
+        // and are ~360f apart so hunter triggers intercept boost cleanly.
+        player.targetLength = 50f
+        player.headX = ArenaConfig.ARENA_WIDTH * 0.5f
+        player.headY = ArenaConfig.ARENA_HEIGHT * 0.5f
+        player.angleRadians = (-kotlin.math.PI / 2.0).toFloat()
+        player.spawnProtectionSec = 0f
+
+        hunter.targetLength = 50f
+        hunter.headX = player.headX - 360f
+        hunter.headY = player.headY + 40f
+        hunter.angleRadians = 0f
+        hunter.spawnProtectionSec = 0f
+        hunter.segments.clear()
+        hunter.pathHistory.clear()
+        for (idx in 0 until 30) {
+            hunter.segments.add(Vec2(hunter.headX - idx * ArenaConfig.SEGMENT_SPACING, hunter.headY))
+        }
+        val totalDist = 34 * ArenaConfig.SEGMENT_SPACING
+        val sampleCount = (totalDist / ArenaConfig.PATH_SAMPLE_STEP).toInt().coerceAtLeast(2)
+        for (stepIdx in 0..sampleCount) {
+            val d = (sampleCount - stepIdx) * ArenaConfig.PATH_SAMPLE_STEP
+            hunter.pathHistory.pushNewest(hunter.headX - d, hunter.headY)
+        }
+
+        // Move remaining bots far away so only player and hunter boost together cleanly
+        engine.snakes.filter { it !== player && it !== hunter }.forEachIndexed { idx, other ->
+            other.headX = 600f + idx * 120f
+            other.headY = 600f
+            other.segments.forEachIndexed { segIdx, seg ->
+                seg.x = other.headX - segIdx * ArenaConfig.SEGMENT_SPACING
+                seg.y = other.headY
+            }
+            other.targetLength = ArenaConfig.MIN_BOOST_SEGMENT_COUNT.toFloat()
+        }
+
+        // Warm-up tiny step so spatialGrid indexes the repositioned snakes, then reset accumulators
+        engine.step(0.001f)
+        player.boostDropAccumulatorSec = 0f
+        hunter.boostDropAccumulatorSec = 0f
+
+        engine.playerController.setBoostEnabled(true)
+
+        // Step 50ms: both player and hunter boost; each accumulator must advance by ONLY 0.05f (not 0.10f)
+        engine.step(0.05f)
+        assertTrue("Player should be boosting", player.isBoosting)
+        assertTrue("Hunter should be intercept-boosting", hunter.isBoosting)
+        assertEquals(0.05f, player.boostDropAccumulatorSec, 0.0005f)
+        assertEquals(0.05f, hunter.boostDropAccumulatorSec, 0.0005f)
+
+        // Disable player boost while hunter keeps boosting for another 50ms
+        engine.playerController.setBoostEnabled(false)
+        engine.step(0.05f)
+        assertFalse(player.isBoosting)
+        assertEquals(0f, player.boostDropAccumulatorSec, 0.0001f)
+        assertTrue(hunter.isBoosting)
+        assertEquals(0.10f, hunter.boostDropAccumulatorSec, 0.0005f)
+
+        // Step 80ms in two 40ms ticks (within MAX_DELTA_TIME_SEC): hunter crosses BOOST_PELLET_DROP_INTERVAL_SEC (0.16s)
+        val orbCountBeforeDrop = engine.foodOrbs.size
+        engine.step(0.04f)
+        engine.step(0.04f)
+        assertEquals(0f, player.boostDropAccumulatorSec, 0.0001f)
+        assertEquals(0.18f - ArenaConfig.BOOST_PELLET_DROP_INTERVAL_SEC, hunter.boostDropAccumulatorSec, 0.001f)
+        assertTrue(engine.foodOrbs.size > orbCountBeforeDrop)
+    }
+
+    @Test
+    fun backgroundAutoPause_freezesSimulationClearsBoostAndAllowsResumeOrExit() {
+        val viewModel = GameViewModel(persistenceManager = null)
+
+        // Backgrounding from Lobby must keep Lobby phase intact
+        assertEquals(GamePhase.Lobby, viewModel.uiState.value.phase)
+        viewModel.setAppForeground(false)
+        assertEquals(GamePhase.Lobby, viewModel.uiState.value.phase)
+        viewModel.setAppForeground(true)
+
+        // Start game and hold boost + joystick
+        viewModel.startGame(BotDifficulty.EASY)
+        assertEquals(GamePhase.Playing, viewModel.uiState.value.phase)
+        viewModel.onJoystickVectorChanged(1f, 0f)
+        viewModel.onSecondFingerBoostHeldChanged(true)
+        assertTrue(viewModel.uiState.value.hudSnapshot.isBoostActive)
+
+        val worldTimeBeforePause = viewModel.engine.worldTimeSeconds
+        val headXBeforePause = viewModel.engine.playerSnake!!.headX
+        val headYBeforePause = viewModel.engine.playerSnake!!.headY
+
+        // Going to background pauses match and clears held boost
+        viewModel.setAppForeground(false)
+        assertEquals(GamePhase.Paused, viewModel.uiState.value.phase)
+        assertFalse(viewModel.uiState.value.hudSnapshot.isBoostActive)
+
+        // Simulation steps are frozen while Paused
+        viewModel.stepSimulation(0.05f)
+        assertEquals(worldTimeBeforePause, viewModel.engine.worldTimeSeconds, 0.0001f)
+        assertEquals(headXBeforePause, viewModel.engine.playerSnake!!.headX, 0.0001f)
+        assertEquals(headYBeforePause, viewModel.engine.playerSnake!!.headY, 0.0001f)
+
+        // Resuming restores Playing phase and simulation advances again
+        viewModel.setAppForeground(true)
+        assertEquals(GamePhase.Paused, viewModel.uiState.value.phase)
+        viewModel.resumeGame()
+        assertEquals(GamePhase.Playing, viewModel.uiState.value.phase)
+        viewModel.stepSimulation(0.05f)
+        assertTrue(viewModel.engine.worldTimeSeconds > worldTimeBeforePause)
+
+        // Pausing and exiting returns cleanly to Lobby
+        viewModel.pauseGame()
+        assertEquals(GamePhase.Paused, viewModel.uiState.value.phase)
+        viewModel.returnToLobby()
+        assertEquals(GamePhase.Lobby, viewModel.uiState.value.phase)
+    }
+
+    @Test
+    fun selectSceneTracks_preservesUserCuratedPlaylistExclusions() {
+        val viewModel = GameViewModel(persistenceManager = null)
+
+        // Remove HYPERDRIVE_GRID and VOID_HORIZON from playlist
+        viewModel.toggleTrackInPlaylist(MusicTrack.HYPERDRIVE_GRID)
+        viewModel.toggleTrackInPlaylist(MusicTrack.VOID_HORIZON)
+        val curatedBefore = viewModel.uiState.value.progress.playlistTrackIds
+        assertFalse(MusicTrack.HYPERDRIVE_GRID.id in curatedBefore)
+        assertFalse(MusicTrack.VOID_HORIZON.id in curatedBefore)
+
+        // Selecting excluded tracks for Hub or Arena must NOT re-add them to playlistTrackIds
+        viewModel.selectHubMusicTrack(MusicTrack.HYPERDRIVE_GRID)
+        assertEquals(MusicTrack.HYPERDRIVE_GRID, viewModel.uiState.value.progress.hubMusicTrack)
+        assertEquals(curatedBefore, viewModel.uiState.value.progress.playlistTrackIds)
+
+        viewModel.selectArenaMusicTrack(MusicTrack.VOID_HORIZON)
+        assertEquals(MusicTrack.VOID_HORIZON, viewModel.uiState.value.progress.arenaMusicTrack)
+        assertEquals(curatedBefore, viewModel.uiState.value.progress.playlistTrackIds)
+    }
+
+    @Test
+    fun viewportCulling_excludesCirclesOutsideViewMarginAndKeepsBoundaryCircles() {
+        val left = 100f
+        val right = 500f
+        val top = 200f
+        val bottom = 600f
+        val pad = 40f
+
+        assertTrue(isCircleInView(300f, 400f, pad, left, right, top, bottom))
+        assertTrue(isCircleInView(65f, 400f, pad, left, right, top, bottom))
+        assertFalse(isCircleInView(59f, 400f, pad, left, right, top, bottom))
+        assertFalse(isCircleInView(541f, 400f, pad, left, right, top, bottom))
+        assertFalse(isCircleInView(300f, 159f, pad, left, right, top, bottom))
+        assertFalse(isCircleInView(300f, 641f, pad, left, right, top, bottom))
     }
 }

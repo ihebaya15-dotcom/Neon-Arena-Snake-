@@ -137,19 +137,13 @@ class PersistenceManager(
 
     override suspend fun selectMusicTrack(trackId: String) {
         dataStore.edit { prefs ->
-            val resolvedId = MusicTrack.byId(trackId).id
-            prefs[KEY_SELECTED_MUSIC_TRACK] = resolvedId
-            val currentPlaylist = prefs[KEY_PLAYLIST_TRACKS] ?: MusicTrack.defaultPlaylistIds
-            prefs[KEY_PLAYLIST_TRACKS] = currentPlaylist + resolvedId
+            prefs[KEY_SELECTED_MUSIC_TRACK] = MusicTrack.byId(trackId).id
         }
     }
 
     suspend fun selectArenaMusicTrack(trackId: String) {
         dataStore.edit { prefs ->
-            val resolvedId = MusicTrack.byId(trackId).id
-            prefs[KEY_ARENA_MUSIC_TRACK] = resolvedId
-            val currentPlaylist = prefs[KEY_PLAYLIST_TRACKS] ?: MusicTrack.defaultPlaylistIds
-            prefs[KEY_PLAYLIST_TRACKS] = currentPlaylist + resolvedId
+            prefs[KEY_ARENA_MUSIC_TRACK] = MusicTrack.byId(trackId).id
         }
     }
 

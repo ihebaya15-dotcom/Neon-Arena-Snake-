@@ -13,10 +13,21 @@ import androidx.compose.ui.unit.dp
 import com.example.game.model.EyeStyle
 import com.example.game.model.SnakeSkin
 import com.example.game.model.TrailStyle
+import androidx.compose.runtime.remember
 import kotlin.math.PI
 import kotlin.math.atan2
 import kotlin.math.cos
+import kotlin.math.roundToInt
 import kotlin.math.sin
+
+private val QuantizedTrailStrokes: Array<Stroke> = Array(32) { idx ->
+    Stroke(width = (idx + 2) * 0.5f)
+}
+
+private fun quantizedStroke(targetWidth: Float): Stroke {
+    val idx = ((targetWidth * 2f).roundToInt() - 2).coerceIn(0, QuantizedTrailStrokes.lastIndex)
+    return QuantizedTrailStrokes[idx]
+}
 
 fun DrawScope.drawSnakeTrailSegment(
     center: Offset,
@@ -75,7 +86,7 @@ fun DrawScope.drawSnakeTrailSegment(
                     color = skin.secondaryColor.copy(alpha = (0.55f * boostFactor * shieldAlpha).coerceAtMost(0.9f)),
                     radius = radius * 1.48f * pulse,
                     center = center,
-                    style = Stroke(width = (radius * 0.20f).coerceAtLeast(1.8f)),
+                    style = quantizedStroke((radius * 0.20f).coerceAtLeast(1.8f)),
                 )
             }
         }
@@ -119,6 +130,7 @@ fun DrawScope.drawSnakeEyes(
     angleRadians: Float,
     eyeStyle: EyeStyle,
     skin: SnakeSkin,
+    reusableVisorPath: Path? = null,
 ) {
     val eyeForwardDist = headRadius * 0.46f
     val eyeSpreadRad = 0.52f
@@ -173,7 +185,8 @@ fun DrawScope.drawSnakeEyes(
         }
 
         EyeStyle.NEON_VISOR -> {
-            val visorPath = Path().apply {
+            val visorPath = (reusableVisorPath ?: Path()).apply {
+                reset()
                 val frontLeft = Offset(
                     headCenter.x + cos(angleRadians - 0.62f) * (headRadius * 0.68f),
                     headCenter.y + sin(angleRadians - 0.62f) * (headRadius * 0.68f),
@@ -200,7 +213,7 @@ fun DrawScope.drawSnakeEyes(
             drawPath(
                 path = visorPath,
                 color = skin.coreColor,
-                style = Stroke(width = (headRadius * 0.14f).coerceAtLeast(2f)),
+                style = quantizedStroke((headRadius * 0.14f).coerceAtLeast(2f)),
             )
             val centerGlint = Offset(
                 headCenter.x + cos(angleRadians) * (headRadius * 0.45f),
@@ -236,6 +249,25 @@ fun DrawScope.drawSnakeEyes(
     }
 }
 
+internal fun computePreviewSnakePositions(
+    width: Float,
+    height: Float,
+    wavePhase: Float,
+    segmentCount: Int = 18,
+): List<Offset> {
+    val tailX = width * 0.82f
+    val headX = width * 0.20f
+    val centerY = height * 0.5f
+    val amplitude = height * 0.21f
+
+    return List(segmentCount) { idx ->
+        val t = idx.toFloat() / (segmentCount - 1)
+        val x = tailX + (headX - tailX) * t
+        val y = centerY + sin(wavePhase + t * 4.5f) * amplitude
+        Offset(x, y)
+    }
+}
+
 @Composable
 fun CoordinatedSnakePreviewCanvas(
     skin: SnakeSkin,
@@ -245,19 +277,15 @@ fun CoordinatedSnakePreviewCanvas(
     isBoostPreview: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
+    val reusableVisorPath = remember { Path() }
     Canvas(modifier = modifier) {
         val segmentCount = 18
-        val startX = size.width * 0.18f
-        val endX = size.width * 0.80f
-        val centerY = size.height * 0.5f
-        val amplitude = size.height * 0.21f
-
-        val positions = List(segmentCount) { idx ->
-            val t = idx.toFloat() / (segmentCount - 1)
-            val x = startX + (endX - startX) * t
-            val y = centerY + sin(wavePhase - t * 4.5f) * amplitude
-            Offset(x, y)
-        }
+        val positions = computePreviewSnakePositions(
+            width = size.width,
+            height = size.height,
+            wavePhase = wavePhase,
+            segmentCount = segmentCount,
+        )
 
         for (i in 0 until segmentCount - 1) {
             val pos = positions[i]
@@ -316,6 +344,7 @@ fun CoordinatedSnakePreviewCanvas(
             angleRadians = headAngle,
             eyeStyle = eyeStyle,
             skin = skin,
+            reusableVisorPath = reusableVisorPath,
         )
     }
 }

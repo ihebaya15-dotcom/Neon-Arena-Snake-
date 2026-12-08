@@ -87,7 +87,6 @@ class ArenaEngine(
     private var peakLength: Int = ArenaConfig.INITIAL_SEGMENT_COUNT
     private var bestRankAchieved: Int = DifficultyTuning.MEDIUM.targetBots + 1
     private var sessionBestScore: Int = 0
-    private var boostDropAccumulatorSec: Float = 0f
     private var boostBlockedWarningTimerSec: Float = 0f
 
     private var cachedFoodBlips: List<MiniMapBlip> = emptyList()
@@ -127,7 +126,6 @@ class ArenaEngine(
         sessionBestScore = currentBestScore
         elapsedPlaySeconds = 0f
         worldTimeSeconds = 0f
-        boostDropAccumulatorSec = 0f
         boostBlockedWarningTimerSec = 0f
         latestPlayerKill = null
         killBannerTimerSec = 0f
@@ -767,15 +765,16 @@ class ArenaEngine(
         val hasFreeTurbo = snake.isPlayer && hasPlayerBooster(ArenaBoosterType.FREE_TURBO)
         if (hasFreeTurbo) {
             boostingNow = true
+            snake.boostDropAccumulatorSec = 0f
         } else if (input.isBoostActive) {
             if (snake.targetLength > ArenaConfig.MIN_BOOST_SEGMENT_COUNT.toFloat()) {
                 boostingNow = true
                 snake.targetLength = (snake.targetLength - ArenaConfig.BOOST_LENGTH_DRAIN_PER_SEC * dt)
                     .coerceAtLeast(ArenaConfig.MIN_BOOST_SEGMENT_COUNT.toFloat())
 
-                boostDropAccumulatorSec += dt
-                if (boostDropAccumulatorSec >= ArenaConfig.BOOST_PELLET_DROP_INTERVAL_SEC) {
-                    boostDropAccumulatorSec -= ArenaConfig.BOOST_PELLET_DROP_INTERVAL_SEC
+                snake.boostDropAccumulatorSec += dt
+                if (snake.boostDropAccumulatorSec >= ArenaConfig.BOOST_PELLET_DROP_INTERVAL_SEC) {
+                    snake.boostDropAccumulatorSec -= ArenaConfig.BOOST_PELLET_DROP_INTERVAL_SEC
                     val tail = snake.segments.lastOrNull()
                     if (tail != null) {
                         val skinColorIdx = SnakeSkins.all.indexOfFirst { it.id == snake.skin.id }
@@ -788,6 +787,7 @@ class ArenaEngine(
 
                 if (snake.targetLength <= ArenaConfig.MIN_BOOST_SEGMENT_COUNT.toFloat()) {
                     boostingNow = false
+                    snake.boostDropAccumulatorSec = 0f
                     if (snake.isPlayer) {
                         playerController.setBoostEnabled(false)
                         boostBlockedWarningTimerSec = 1.25f
@@ -795,11 +795,14 @@ class ArenaEngine(
                     }
                 }
             } else {
+                snake.boostDropAccumulatorSec = 0f
                 if (snake.isPlayer) {
                     playerController.setBoostEnabled(false)
                     boostBlockedWarningTimerSec = 1.1f
                 }
             }
+        } else {
+            snake.boostDropAccumulatorSec = 0f
         }
 
         snake.isBoosting = boostingNow

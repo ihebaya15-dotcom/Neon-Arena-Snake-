@@ -39,9 +39,11 @@ import com.example.ui.theme.SolarGold
 import com.example.ui.theme.SpaceObsidian
 import com.example.ui.theme.ToxicLime
 import com.example.ui.theme.UltravioletPulse
+import java.util.EnumMap
 import kotlin.math.ceil
 import kotlin.math.cos
 import kotlin.math.floor
+import kotlin.math.roundToInt
 import kotlin.math.sin
 
 private val OrbPalette = listOf(
@@ -52,6 +54,91 @@ private val OrbPalette = listOf(
     UltravioletPulse,
     Color(0xFF38BDF8),
 )
+
+private val BackdropGradientColors = listOf(ArenaDeepNavy, SpaceObsidian)
+private const val ARENA_MINOR_GRID_ALPHA = 0f
+private const val ARENA_MAJOR_GRID_ALPHA = 0f
+private val BorderOuterStroke = Stroke(width = 28f)
+private val BorderMidStroke = Stroke(width = 10f)
+private val BorderInnerStroke = Stroke(width = 3.5f)
+private val LootOrbStroke = Stroke(width = 1.6f)
+private val BoosterRimStroke = Stroke(width = 3.6f)
+private val MagnetArmOuterStroke = Stroke(width = 10.5f, cap = StrokeCap.Round, join = StrokeJoin.Round)
+private val MagnetArmInnerStroke = Stroke(width = 5.8f, cap = StrokeCap.Round, join = StrokeJoin.Round)
+private val BoltOuterStroke = Stroke(width = 5.5f, join = StrokeJoin.Round)
+private val MagnetWaveStroke = Stroke(width = 2.2f)
+private val BoosterDashIntervals = floatArrayOf(12f, 10f)
+private val MagnetDashIntervals = floatArrayOf(14f, 12f)
+private val ShieldDashIntervals = floatArrayOf(10f, 8f)
+
+private val QuantizedEffectStrokes: Array<Stroke> = Array(48) { idx ->
+    Stroke(width = (idx + 2) * 0.5f)
+}
+
+private fun quantizedEffectStroke(targetWidth: Float): Stroke {
+    val idx = ((targetWidth * 2f).roundToInt() - 2).coerceIn(0, QuantizedEffectStrokes.lastIndex)
+    return QuantizedEffectStrokes[idx]
+}
+
+private val BoosterHaloColorsByType: EnumMap<ArenaBoosterType, List<Color>> =
+    EnumMap<ArenaBoosterType, List<Color>>(ArenaBoosterType::class.java).apply {
+        ArenaBoosterType.entries.forEach { type ->
+            put(
+                type,
+                listOf(
+                    type.glowHighlightColor.copy(alpha = 0.52f),
+                    type.accentColor.copy(alpha = 0.28f),
+                    Color.Transparent,
+                ),
+            )
+        }
+    }
+
+private val BoosterCoreColorsByType: EnumMap<ArenaBoosterType, List<Color>> =
+    EnumMap<ArenaBoosterType, List<Color>>(ArenaBoosterType::class.java).apply {
+        ArenaBoosterType.entries.forEach { type ->
+            put(
+                type,
+                listOf(
+                    type.glowHighlightColor.copy(alpha = 0.96f),
+                    type.accentColor.copy(alpha = 0.92f),
+                    type.accentColor.copy(alpha = 0.84f),
+                ),
+            )
+        }
+    }
+
+private class BackdropBrushCache {
+    var width: Float = -1f
+    var height: Float = -1f
+    var brush: Brush? = null
+
+    fun resolve(size: Size): Brush {
+        if (brush == null || width != size.width || height != size.height) {
+            width = size.width
+            height = size.height
+            brush = Brush.radialGradient(
+                colors = BackdropGradientColors,
+                center = Offset(size.width * 0.5f, size.height * 0.45f),
+                radius = size.maxDimension * 0.85f,
+            )
+        }
+        return brush!!
+    }
+}
+
+internal fun isCircleInView(
+    x: Float,
+    y: Float,
+    pad: Float,
+    viewLeft: Float,
+    viewRight: Float,
+    viewTop: Float,
+    viewBottom: Float,
+): Boolean = x >= viewLeft - pad &&
+    x <= viewRight + pad &&
+    y >= viewTop - pad &&
+    y <= viewBottom + pad
 
 @Composable
 fun ArenaCanvas(
@@ -87,19 +174,23 @@ fun ArenaCanvas(
             typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
         }
     }
+    val reusablePath = remember { Path() }
+    val backdropCache = remember { BackdropBrushCache() }
+    val arenaCorners = remember(engine.arenaWidth, engine.arenaHeight) {
+        listOf(
+            Offset(0f, 0f),
+            Offset(engine.arenaWidth, 0f),
+            Offset(0f, engine.arenaHeight),
+            Offset(engine.arenaWidth, engine.arenaHeight),
+        )
+    }
 
     Canvas(modifier = modifier.fillMaxSize()) {
         @Suppress("UNUSED_VARIABLE")
         val currentTick = frameTick
 
         // Deep space ambient backdrop
-        drawRect(
-            brush = Brush.radialGradient(
-                colors = listOf(ArenaDeepNavy, SpaceObsidian),
-                center = Offset(size.width * 0.5f, size.height * 0.45f),
-                radius = size.maxDimension * 0.85f,
-            ),
-        )
+        drawRect(brush = backdropCache.resolve(size))
 
         val cam = engine.camera
         val zoom = cam.zoom
@@ -131,6 +222,7 @@ fun ArenaCanvas(
             drawArenaBorders(
                 arenaW = engine.arenaWidth,
                 arenaH = engine.arenaHeight,
+                corners = arenaCorners,
                 worldTime = engine.worldTimeSeconds,
             )
 
@@ -152,6 +244,7 @@ fun ArenaCanvas(
                 worldTime = engine.worldTimeSeconds,
                 badgePaint = boosterBadgePaint,
                 badgeStrokePaint = boosterBadgeStrokePaint,
+                reusablePath = reusablePath,
             )
 
             drawVisibleParticles(
@@ -179,8 +272,13 @@ fun ArenaCanvas(
                 if (snake.isAlive) {
                     drawSnake(
                         snake = snake,
+                        viewLeft = viewLeft,
+                        viewRight = viewRight,
+                        viewTop = viewTop,
+                        viewBottom = viewBottom,
                         worldTime = engine.worldTimeSeconds,
                         labelPaint = labelPaint,
+                        reusablePath = reusablePath,
                     )
                 }
             }
@@ -204,6 +302,8 @@ private fun DrawScope.drawArenaGrid(
     arenaW: Float,
     arenaH: Float,
 ) {
+    if (ARENA_MINOR_GRID_ALPHA <= 0f && ARENA_MAJOR_GRID_ALPHA <= 0f) return
+
     val cell = ArenaConfig.GRID_CELL_SIZE
     val startX = (floor(viewLeft.coerceAtLeast(0f) / cell) * cell).coerceAtLeast(0f)
     val endX = (ceil(viewRight.coerceAtMost(arenaW) / cell) * cell).coerceAtMost(arenaW)
@@ -215,8 +315,8 @@ private fun DrawScope.drawArenaGrid(
     val lineLeft = viewLeft.coerceAtLeast(0f)
     val lineRight = viewRight.coerceAtMost(arenaW)
 
-    val minorGridColor = GridLineBlue.copy(alpha = 0.16f)
-    val majorGridColor = GridMajorBlue.copy(alpha = 0.24f)
+    val minorGridColor = GridLineBlue.copy(alpha = ARENA_MINOR_GRID_ALPHA)
+    val majorGridColor = GridMajorBlue.copy(alpha = ARENA_MAJOR_GRID_ALPHA)
 
     if (lineBottom > lineTop) {
         var x = startX
@@ -250,6 +350,7 @@ private fun DrawScope.drawArenaGrid(
 private fun DrawScope.drawArenaBorders(
     arenaW: Float,
     arenaH: Float,
+    corners: List<Offset>,
     worldTime: Float,
 ) {
     val pulse = 0.65f + 0.35f * sin(worldTime * 3.0f)
@@ -266,28 +367,23 @@ private fun DrawScope.drawArenaBorders(
         color = DangerCrimson.copy(alpha = 0.22f * pulse),
         topLeft = Offset.Zero,
         size = arenaSize,
-        style = Stroke(width = 28f),
+        style = BorderOuterStroke,
     )
     drawRect(
         color = PlasmaMagenta.copy(alpha = 0.55f * pulse),
         topLeft = Offset.Zero,
         size = arenaSize,
-        style = Stroke(width = 10f),
+        style = BorderMidStroke,
     )
     drawRect(
         color = Color(0xFFFFB3CE),
         topLeft = Offset.Zero,
         size = arenaSize,
-        style = Stroke(width = 3.5f),
+        style = BorderInnerStroke,
     )
 
-    val corners = listOf(
-        Offset(0f, 0f),
-        Offset(arenaW, 0f),
-        Offset(0f, arenaH),
-        Offset(arenaW, arenaH),
-    )
-    for (c in corners) {
+    for (i in corners.indices) {
+        val c = corners[i]
         drawCircle(color = DangerCrimson.copy(alpha = 0.35f * pulse), radius = 34f, center = c)
         drawCircle(color = Color.White, radius = 8f, center = c)
     }
@@ -327,7 +423,7 @@ private fun DrawScope.drawVisibleFoodOrbs(
                     color = SolarGold.copy(alpha = 0.50f),
                     radius = r * 1.45f,
                     center = center,
-                    style = Stroke(width = 1.6f),
+                    style = LootOrbStroke,
                 )
             }
             drawCircle(
@@ -353,6 +449,7 @@ private fun DrawScope.drawVisibleBoosters(
     worldTime: Float,
     badgePaint: Paint,
     badgeStrokePaint: Paint,
+    reusablePath: Path,
 ) {
     for (i in boosters.indices) {
         val booster = boosters[i]
@@ -369,11 +466,7 @@ private fun DrawScope.drawVisibleBoosters(
         // Bright multi-stop neon bloom (non-dark radial halo)
         drawCircle(
             brush = Brush.radialGradient(
-                colors = listOf(
-                    highlight.copy(alpha = 0.52f),
-                    color.copy(alpha = 0.28f),
-                    Color.Transparent,
-                ),
+                colors = BoosterHaloColorsByType[booster.type]!!,
                 center = center,
                 radius = r * 2.15f,
             ),
@@ -384,11 +477,7 @@ private fun DrawScope.drawVisibleBoosters(
         // Luminous neon orb core (vibrant bright neon gradient, no dark fill)
         drawCircle(
             brush = Brush.radialGradient(
-                colors = listOf(
-                    highlight.copy(alpha = 0.96f),
-                    color.copy(alpha = 0.92f),
-                    color.copy(alpha = 0.84f),
-                ),
+                colors = BoosterCoreColorsByType[booster.type]!!,
                 center = center,
                 radius = r,
             ),
@@ -401,7 +490,7 @@ private fun DrawScope.drawVisibleBoosters(
             color = Color.White.copy(alpha = 0.92f),
             radius = r,
             center = center,
-            style = Stroke(width = 3.6f),
+            style = BoosterRimStroke,
         )
 
         // Rotating dashed outer neon halo ring
@@ -411,30 +500,29 @@ private fun DrawScope.drawVisibleBoosters(
             center = center,
             style = Stroke(
                 width = 2.4f,
-                pathEffect = PathEffect.dashPathEffect(floatArrayOf(12f, 10f), worldTime * 38f),
+                pathEffect = PathEffect.dashPathEffect(BoosterDashIntervals, worldTime * 38f),
             ),
         )
 
         when (booster.type) {
             ArenaBoosterType.MAGNET -> {
-                // Enlarged luminous horseshoe U-magnet icon
+                // Enlarged luminous horseshoe U-magnet icon (reusing single Path)
                 val arcR = r * 0.46f
-                val magnetPath = Path().apply {
-                    moveTo(center.x - arcR, center.y - arcR * 0.46f)
-                    lineTo(center.x - arcR, center.y + arcR * 0.16f)
-                    quadraticTo(center.x - arcR, center.y + arcR, center.x, center.y + arcR)
-                    quadraticTo(center.x + arcR, center.y + arcR, center.x + arcR, center.y + arcR * 0.16f)
-                    lineTo(center.x + arcR, center.y - arcR * 0.46f)
-                }
+                reusablePath.reset()
+                reusablePath.moveTo(center.x - arcR, center.y - arcR * 0.46f)
+                reusablePath.lineTo(center.x - arcR, center.y + arcR * 0.16f)
+                reusablePath.quadraticTo(center.x - arcR, center.y + arcR, center.x, center.y + arcR)
+                reusablePath.quadraticTo(center.x + arcR, center.y + arcR, center.x + arcR, center.y + arcR * 0.16f)
+                reusablePath.lineTo(center.x + arcR, center.y - arcR * 0.46f)
                 drawPath(
-                    path = magnetPath,
+                    path = reusablePath,
                     color = color.copy(alpha = 0.95f),
-                    style = Stroke(width = 10.5f, cap = StrokeCap.Round, join = StrokeJoin.Round),
+                    style = MagnetArmOuterStroke,
                 )
                 drawPath(
-                    path = magnetPath,
+                    path = reusablePath,
                     color = Color.White,
-                    style = Stroke(width = 5.8f, cap = StrokeCap.Round, join = StrokeJoin.Round),
+                    style = MagnetArmInnerStroke,
                 )
                 drawCircle(color = SolarGold, radius = 4.5f, center = Offset(center.x - arcR, center.y - arcR * 0.68f))
                 drawCircle(color = SolarGold, radius = 4.5f, center = Offset(center.x + arcR, center.y - arcR * 0.68f))
@@ -457,23 +545,22 @@ private fun DrawScope.drawVisibleBoosters(
             }
 
             ArenaBoosterType.FREE_TURBO -> {
-                // Enlarged glowing lightning bolt glyph
+                // Enlarged glowing lightning bolt glyph (reusing single Path)
                 val s = r * 0.62f
-                val bolt = Path().apply {
-                    moveTo(center.x + s * 0.18f, center.y - s)
-                    lineTo(center.x - s * 0.54f, center.y + s * 0.08f)
-                    lineTo(center.x - s * 0.04f, center.y + s * 0.08f)
-                    lineTo(center.x - s * 0.22f, center.y + s)
-                    lineTo(center.x + s * 0.54f, center.y - s * 0.12f)
-                    lineTo(center.x + s * 0.04f, center.y - s * 0.12f)
-                    close()
-                }
+                reusablePath.reset()
+                reusablePath.moveTo(center.x + s * 0.18f, center.y - s)
+                reusablePath.lineTo(center.x - s * 0.54f, center.y + s * 0.08f)
+                reusablePath.lineTo(center.x - s * 0.04f, center.y + s * 0.08f)
+                reusablePath.lineTo(center.x - s * 0.22f, center.y + s)
+                reusablePath.lineTo(center.x + s * 0.54f, center.y - s * 0.12f)
+                reusablePath.lineTo(center.x + s * 0.04f, center.y - s * 0.12f)
+                reusablePath.close()
                 drawPath(
-                    path = bolt,
+                    path = reusablePath,
                     color = color.copy(alpha = 0.85f),
-                    style = Stroke(width = 5.5f, join = StrokeJoin.Round),
+                    style = BoltOuterStroke,
                 )
-                drawPath(path = bolt, color = Color.White)
+                drawPath(path = reusablePath, color = Color.White)
             }
         }
     }
@@ -528,21 +615,21 @@ private fun DrawScope.drawVisibleShockwaves(
             color = ring.color.copy(alpha = lifeRatio * 0.36f),
             radius = ring.radius,
             center = center,
-            style = Stroke(width = dynamicStroke * 2.8f),
+            style = quantizedEffectStroke(dynamicStroke * 2.8f),
         )
         // Bright neon shockwave ring
         drawCircle(
             color = ring.highlightColor.copy(alpha = lifeRatio * 0.88f),
             radius = ring.radius,
             center = center,
-            style = Stroke(width = dynamicStroke),
+            style = quantizedEffectStroke(dynamicStroke),
         )
         // Crisp white inner glint
         drawCircle(
             color = Color.White.copy(alpha = lifeRatio * 0.72f),
             radius = ring.radius,
             center = center,
-            style = Stroke(width = (dynamicStroke * 0.38f).coerceAtLeast(1f)),
+            style = quantizedEffectStroke((dynamicStroke * 0.38f).coerceAtLeast(1f)),
         )
     }
 }
@@ -627,8 +714,13 @@ private fun DrawScope.drawVisibleNeonSparks(
 
 private fun DrawScope.drawSnake(
     snake: SnakeEntity,
+    viewLeft: Float,
+    viewRight: Float,
+    viewTop: Float,
+    viewBottom: Float,
     worldTime: Float,
     labelPaint: Paint,
+    reusablePath: Path,
 ) {
     val segments = snake.segments
     if (segments.isEmpty()) return
@@ -636,10 +728,14 @@ private fun DrawScope.drawSnake(
     val skin = snake.skin
     val isShielded = snake.spawnProtectionSec > 0f
     val shieldAlpha = if (isShielded) 0.55f + 0.25f * sin(worldTime * 14f) else 1f
+    val segCullPad = snake.bodyRadius * 2.5f
 
-    // Back-to-front segment rendering
+    // Back-to-front segment rendering with viewport culling
     for (i in segments.lastIndex downTo 1) {
         val seg = segments[i]
+        if (!isCircleInView(seg.x, seg.y, segCullPad, viewLeft, viewRight, viewTop, viewBottom)) {
+            continue
+        }
         val center = Offset(seg.x, seg.y)
 
         val tailProgress = (segments.lastIndex - i).coerceAtMost(5) / 5f
@@ -672,9 +768,15 @@ private fun DrawScope.drawSnake(
         )
     }
 
-    // Snake Head
-    val headCenter = Offset(snake.headX, snake.headY)
+    // Snake Head (culled when head & its aura/nameplate are completely off-screen)
     val headR = snake.headRadius
+    val headCullPad = headR * 2.5f +
+        if (snake.isPlayer && snake.isMagnetBoosterActive) ArenaConfig.MAGNET_BOOSTER_RADIUS else 0f
+    if (!isCircleInView(snake.headX, snake.headY, headCullPad, viewLeft, viewRight, viewTop, viewBottom)) {
+        return
+    }
+
+    val headCenter = Offset(snake.headX, snake.headY)
     val angle = snake.angleRadians
 
     drawCircle(
@@ -700,7 +802,7 @@ private fun DrawScope.drawSnake(
             color = NeonCyan.copy(alpha = 0.22f * (1f - wave)),
             radius = headR * 2.1f + (ArenaConfig.MAGNET_BOOSTER_RADIUS - headR * 2.1f) * wave,
             center = headCenter,
-            style = Stroke(width = 2.2f),
+            style = MagnetWaveStroke,
         )
         drawCircle(
             color = NeonCyan.copy(alpha = 0.14f),
@@ -708,7 +810,7 @@ private fun DrawScope.drawSnake(
             center = headCenter,
             style = Stroke(
                 width = 1.6f,
-                pathEffect = PathEffect.dashPathEffect(floatArrayOf(14f, 12f), -worldTime * 48f),
+                pathEffect = PathEffect.dashPathEffect(MagnetDashIntervals, -worldTime * 48f),
             ),
         )
     }
@@ -721,7 +823,7 @@ private fun DrawScope.drawSnake(
             center = headCenter,
             style = Stroke(
                 width = 2.6f,
-                pathEffect = PathEffect.dashPathEffect(floatArrayOf(10f, 8f), worldTime * 50f),
+                pathEffect = PathEffect.dashPathEffect(ShieldDashIntervals, worldTime * 50f),
             ),
         )
     }
@@ -732,22 +834,22 @@ private fun DrawScope.drawSnake(
         angleRadians = angle,
         eyeStyle = snake.eyeStyle,
         skin = skin,
+        reusableVisorPath = reusablePath,
     )
 
-    // #1 Leader Crown above head
+    // #1 Leader Crown above head (reusing Path)
     if (snake.isLeader) {
         val crownBaseY = headCenter.y - headR - 14f
-        val crownPath = Path().apply {
-            moveTo(headCenter.x - 11f, crownBaseY)
-            lineTo(headCenter.x - 13f, crownBaseY - 12f)
-            lineTo(headCenter.x - 5f, crownBaseY - 5f)
-            lineTo(headCenter.x, crownBaseY - 15f)
-            lineTo(headCenter.x + 5f, crownBaseY - 5f)
-            lineTo(headCenter.x + 13f, crownBaseY - 12f)
-            lineTo(headCenter.x + 11f, crownBaseY)
-            close()
-        }
-        drawPath(path = crownPath, color = SolarGold)
+        reusablePath.reset()
+        reusablePath.moveTo(headCenter.x - 11f, crownBaseY)
+        reusablePath.lineTo(headCenter.x - 13f, crownBaseY - 12f)
+        reusablePath.lineTo(headCenter.x - 5f, crownBaseY - 5f)
+        reusablePath.lineTo(headCenter.x, crownBaseY - 15f)
+        reusablePath.lineTo(headCenter.x + 5f, crownBaseY - 5f)
+        reusablePath.lineTo(headCenter.x + 13f, crownBaseY - 12f)
+        reusablePath.lineTo(headCenter.x + 11f, crownBaseY)
+        reusablePath.close()
+        drawPath(path = reusablePath, color = SolarGold)
     }
 
     // Floating Bot Nameplate

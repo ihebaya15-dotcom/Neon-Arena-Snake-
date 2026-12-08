@@ -241,4 +241,26 @@ class PersistenceManagerTest {
 
         scope2.cancel()
     }
+
+    @Test
+    fun persistenceManager_selectingSceneTrackDoesNotReAddRemovedPlaylistTrack() = runBlocking {
+        val backingFile = File(tempFolder.root, "neon_snake_playlist_decouple_test.preferences_pb")
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val dataStore = PreferenceDataStoreFactory.create(
+            scope = scope,
+            produceFile = { backingFile },
+        )
+        val manager = PersistenceManager(dataStore, EconomyManager())
+
+        manager.setPlaylistTrackIds(setOf(MusicTrack.NEON_PULSE.id))
+        manager.selectMusicTrack(MusicTrack.HYPERDRIVE_GRID.id)
+        manager.selectArenaMusicTrack(MusicTrack.VOID_HORIZON.id)
+
+        val snapshot = manager.getSnapshot()
+        assertEquals(MusicTrack.HYPERDRIVE_GRID, snapshot.selectedMusicTrack)
+        assertEquals(MusicTrack.VOID_HORIZON, snapshot.arenaMusicTrack)
+        assertEquals(setOf(MusicTrack.NEON_PULSE.id), snapshot.playlistTrackIds)
+
+        scope.cancel()
+    }
 }

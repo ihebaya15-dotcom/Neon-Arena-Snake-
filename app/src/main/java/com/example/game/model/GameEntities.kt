@@ -197,6 +197,7 @@ data class SnakeEntity(
     var foodEatenCount: Int,
     var eliminationsCount: Int = 0,
     var isBoosting: Boolean = false,
+    var boostDropAccumulatorSec: Float = 0f,
     var isMagnetBoosterActive: Boolean = false,
     var isFreeTurboActive: Boolean = false,
     var spawnProtectionSec: Float = 0f,
@@ -340,5 +341,6 @@ data class GameResult(
 sealed interface GamePhase {
     data object Lobby : GamePhase
     data object Playing : GamePhase
+    data object Paused : GamePhase
     data class GameOver(val result: GameResult) : GamePhase
 }

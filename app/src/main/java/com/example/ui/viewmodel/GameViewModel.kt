@@ -160,14 +160,9 @@ class GameViewModel(
     fun selectMusicTrack(track: MusicTrack) {
         val prevProgress = _uiState.value.progress
         val needsEnable = !prevProgress.isMusicEnabled
-        val nextPlaylistIds = prevProgress.playlistTrackIds + track.id
         audioSettingsManager.selectMusicTrack(track, autoEnableIfOff = true, persist = false)
         musicController?.selectTrack(track)
         musicController?.setSceneTracks(track, prevProgress.arenaMusicTrack)
-        musicController?.setPlaylist(
-            tracks = MusicTrack.orderedPlaylist(nextPlaylistIds),
-            autoAdvance = prevProgress.isPlaylistAutoAdvance,
-        )
         if (needsEnable) {
             musicController?.setMusicEnabled(true)
         }
@@ -176,7 +171,6 @@ class GameViewModel(
                 progress = state.progress.copy(
                     isMusicEnabled = true,
                     selectedMusicTrackId = track.id,
-                    playlistTrackIds = nextPlaylistIds,
                 ),
             )
         }
@@ -201,22 +195,16 @@ class GameViewModel(
     fun selectArenaMusicTrack(track: MusicTrack) {
         val prevProgress = _uiState.value.progress
         val needsEnable = !prevProgress.isMusicEnabled
-        val nextPlaylistIds = prevProgress.playlistTrackIds + track.id
         if (needsEnable) {
             audioSettingsManager.setMusicEnabled(true, persist = false)
             musicController?.setMusicEnabled(true)
         }
         musicController?.setSceneTracks(prevProgress.hubMusicTrack, track)
-        musicController?.setPlaylist(
-            tracks = MusicTrack.orderedPlaylist(nextPlaylistIds),
-            autoAdvance = prevProgress.isPlaylistAutoAdvance,
-        )
         _uiState.update { state ->
             state.copy(
                 progress = state.progress.copy(
                     isMusicEnabled = true,
                     arenaMusicTrackId = track.id,
-                    playlistTrackIds = nextPlaylistIds,
                 ),
             )
         }
@@ -659,9 +647,38 @@ class GameViewModel(
         }
     }
 
+    fun pauseGame() {
+        if (_uiState.value.phase != GamePhase.Playing) return
+        isSecondFingerBoostHeld = false
+        isIndicatorBoostHeld = false
+        engine.setPlayerBoostHeld(false)
+        engine.playerController.reset()
+        _uiState.update { state ->
+            state.copy(
+                phase = GamePhase.Paused,
+                hudSnapshot = engine.buildHudSnapshot(),
+            )
+        }
+    }
+
+    fun resumeGame() {
+        if (_uiState.value.phase != GamePhase.Paused) return
+        playUiCue(SoundCue.UI_TAP)
+        if (_uiState.value.progress.isHapticsEnabled) {
+            _hapticEvents.tryEmit(HapticCue.LIGHT)
+        }
+        _uiState.update { state ->
+            state.copy(
+                phase = GamePhase.Playing,
+                hudSnapshot = engine.buildHudSnapshot(),
+            )
+        }
+    }
+
     fun returnToLobby() {
         isSecondFingerBoostHeld = false
         isIndicatorBoostHeld = false
+        engine.setPlayerBoostHeld(false)
         engine.playerController.reset()
         musicController?.setScene(AudioScene.HUB)
         _uiState.update {
@@ -853,6 +870,9 @@ class GameViewModel(
 
     fun setAppForeground(inForeground: Boolean) {
         soundManager?.onHostForegroundChanged(inForeground)
+        if (!inForeground && _uiState.value.phase == GamePhase.Playing) {
+            pauseGame()
+        }
     }
 
     override fun onCleared() {

@@ -33,6 +33,10 @@
     <string name="game_over_food_eaten">طاقة مجموعة</string>
     <string name="game_over_replay">العب مجدداً</string>
     <string name="game_over_change_skin">تغيير المظهر</string>
+    <string name="pause_title">اللعبة متوقفة مؤقتاً</string>
+    <string name="pause_subtitle">تم تجميد الساحة تلقائياً لحماية تقدمك</string>
+    <string name="pause_resume">استئناف اللعب</string>
+    <string name="pause_exit_to_lobby">العودة إلى القائمة</string>
     <string name="cd_back_to_lobby">العودة للقائمة الرئيسية</string>
     <string name="cd_sound_mute">كتم الصوت</string>
     <string name="cd_sound_unmute">تشغيل الصوت</string>

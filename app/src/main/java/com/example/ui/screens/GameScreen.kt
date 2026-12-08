@@ -22,10 +22,14 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ExitToApp
 import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.Palette
+import androidx.compose.material.icons.rounded.Pause
+import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -71,7 +75,11 @@ fun GameScreen(
     modifier: Modifier = Modifier,
 ) {
     BackHandler {
-        viewModel.returnToLobby()
+        when (uiState.phase) {
+            GamePhase.Playing -> viewModel.pauseGame()
+            GamePhase.Paused -> viewModel.resumeGame()
+            else -> viewModel.returnToLobby()
+        }
     }
 
     // 60 FPS frame-synchronized simulation loop while playing
@@ -93,7 +101,7 @@ fun GameScreen(
     val accentColor = uiState.coordinatedAccentColor
 
     Box(modifier = modifier.fillMaxSize()) {
-        // World Arena & Snake Canvas
+        // World Arena & Snake Canvas (frozen cleanly underneath when Paused)
         ArenaCanvas(
             engine = viewModel.engine,
             frameTick = viewModel.frameTick.longValue,
@@ -116,6 +124,20 @@ fun GameScreen(
                 accentColor = accentColor,
                 onBackToLobby = viewModel::returnToLobby,
                 modifier = Modifier.align(Alignment.TopCenter),
+            )
+        }
+
+        AnimatedVisibility(
+            visible = uiState.phase == GamePhase.Paused,
+            enter = fadeIn() + scaleIn(initialScale = 0.94f),
+            exit = fadeOut(),
+        ) {
+            PauseOverlay(
+                score = uiState.hudSnapshot.score,
+                length = uiState.hudSnapshot.length,
+                accentColor = accentColor,
+                onResume = viewModel::resumeGame,
+                onExitToLobby = viewModel::returnToLobby,
             )
         }
 
@@ -356,6 +378,154 @@ private fun GameScreenPlayingPreview() {
                 modifier = Modifier.align(Alignment.TopCenter),
             )
         }
+    }
+}
+
+@Composable
+private fun PauseOverlay(
+    score: Int,
+    length: Int,
+    accentColor: Color,
+    onResume: () -> Unit,
+    onExitToLobby: () -> Unit,
+) {
+    Box(
+        contentAlignment = Alignment.Center,
+        modifier = Modifier
+            .fillMaxSize()
+            .background(SpaceObsidian.copy(alpha = 0.78f))
+            .windowInsetsPadding(WindowInsets.safeDrawing)
+            .padding(24.dp),
+    ) {
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            modifier = Modifier
+                .widthIn(max = 420.dp)
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(28.dp))
+                .background(HudGlassSurface)
+                .border(1.5.dp, accentColor.copy(alpha = 0.65f), RoundedCornerShape(28.dp))
+                .padding(24.dp)
+                .testTag("pause_overlay_card"),
+        ) {
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier
+                    .size(56.dp)
+                    .clip(CircleShape)
+                    .background(accentColor.copy(alpha = 0.16f))
+                    .border(1.2.dp, accentColor.copy(alpha = 0.55f), CircleShape),
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Pause,
+                    contentDescription = null,
+                    tint = accentColor,
+                    modifier = Modifier.size(30.dp),
+                )
+            }
+
+            Spacer(modifier = Modifier.height(14.dp))
+
+            Text(
+                text = stringResource(R.string.pause_title),
+                style = MaterialTheme.typography.headlineMedium,
+                color = TextPrimary,
+                textAlign = TextAlign.Center,
+            )
+
+            Spacer(modifier = Modifier.height(4.dp))
+
+            Text(
+                text = stringResource(R.string.pause_subtitle),
+                style = MaterialTheme.typography.bodyMedium,
+                color = TextSecondary,
+                textAlign = TextAlign.Center,
+            )
+
+            Spacer(modifier = Modifier.height(20.dp))
+
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                StatTile(
+                    label = stringResource(R.string.hud_score_label),
+                    value = score.toString(),
+                    valueColor = accentColor,
+                    modifier = Modifier.weight(1f),
+                )
+                StatTile(
+                    label = stringResource(R.string.hud_length_label),
+                    value = length.toString(),
+                    valueColor = TextPrimary,
+                    modifier = Modifier.weight(1f),
+                )
+            }
+
+            Spacer(modifier = Modifier.height(22.dp))
+
+            Button(
+                onClick = onResume,
+                shape = RoundedCornerShape(18.dp),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = accentColor,
+                    contentColor = SpaceObsidian,
+                ),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(54.dp)
+                    .testTag("pause_resume_button"),
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.PlayArrow,
+                    contentDescription = null,
+                    modifier = Modifier.size(24.dp),
+                )
+                Spacer(modifier = Modifier.width(8.dp))
+                Text(
+                    text = stringResource(R.string.pause_resume),
+                    style = MaterialTheme.typography.titleMedium,
+                )
+            }
+
+            Spacer(modifier = Modifier.height(10.dp))
+
+            OutlinedButton(
+                onClick = onExitToLobby,
+                shape = RoundedCornerShape(18.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(50.dp)
+                    .testTag("pause_exit_button"),
+            ) {
+                Icon(
+                    imageVector = Icons.AutoMirrored.Rounded.ExitToApp,
+                    contentDescription = null,
+                    tint = TextPrimary,
+                    modifier = Modifier.size(20.dp),
+                )
+                Spacer(modifier = Modifier.width(8.dp))
+                Text(
+                    text = stringResource(R.string.pause_exit_to_lobby),
+                    style = MaterialTheme.typography.labelLarge,
+                    color = TextPrimary,
+                )
+            }
+        }
+    }
+}
+
+@Preview(showBackground = true, widthDp = 390, heightDp = 844)
+@Composable
+private fun PauseOverlayPreview() {
+    NeonSnakeTheme {
+        PauseOverlay(
+            score = 1420,
+            length = 38,
+            accentColor = NeonCyan,
+            onResume = {},
+            onExitToLobby = {},
+        )
     }
 }
 
