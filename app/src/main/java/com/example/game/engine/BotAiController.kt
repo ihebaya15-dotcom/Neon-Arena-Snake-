@@ -18,7 +18,8 @@ import kotlin.random.Random
 
 /**
  * Multi-layer AI Bot controller implementing:
- * 1) 5-ray forward danger sensing against 7000x7000 walls and enemy snake bodies
+ * 0) Analytical wall & corner repulsion with U-turn commit hysteresis and boost suppression
+ * 1) 7-ray forward & lateral danger sensing against arena walls and enemy snake bodies
  * 2) Personality-driven tactical combat (HUNTER cutoff, SCAVENGER loot sprint, TACTICIAN safe growth)
  * 3) Dynamic [BotDifficulty] scaling for reaction cadence, boost burst duration, and aggression
  */
@@ -32,10 +33,14 @@ class BotAiController(
     private var frameCounter = botSlot
     private var cachedInput = ControlInput.IDLE
     private var boostHoldTimerSec = 0f
+    private var wallEscapeTimerSec = 0f
+    private var committedEscapeTurnSign = 0
     private var wanderAngleOffset = 0f
     private var wanderTimerSec = 0f
 
     private val rayClearances = FloatArray(RAY_OFFSETS_RAD.size)
+    private val rayWallClearances = FloatArray(RAY_OFFSETS_RAD.size)
+    private val raySnakeClearances = FloatArray(RAY_OFFSETS_RAD.size)
     private val foodQueryBuffer = ArrayList<FoodOrb>(48)
     private val nearbySnakesBuffer = ArrayList<SnakeEntity>(12)
 
@@ -49,6 +54,9 @@ class BotAiController(
         if (boostHoldTimerSec > 0f) {
             boostHoldTimerSec = (boostHoldTimerSec - dtSeconds).coerceAtLeast(0f)
         }
+        if (wallEscapeTimerSec > 0f) {
+            wallEscapeTimerSec = (wallEscapeTimerSec - dtSeconds).coerceAtLeast(0f)
+        }
         wanderTimerSec -= dtSeconds
         if (wanderTimerSec <= 0f) {
             wanderTimerSec = 1.1f + random.nextFloat() * 1.4f
@@ -58,9 +66,11 @@ class BotAiController(
         // Stagger spatial sensing based on difficulty reaction speed while keeping boundary safety immediate
         frameCounter++
         val interval = difficulty.reactionIntervalFrames.coerceAtLeast(1)
+        val nearBoundaryNow = isNearBoundary(snake, world)
         val shouldReevaluate = (frameCounter % interval) == 0 ||
             cachedInput === ControlInput.IDLE ||
-            isNearBoundary(snake, world)
+            nearBoundaryNow ||
+            wallEscapeTimerSec > 0f
 
         if (!shouldReevaluate) {
             val boostActive = boostHoldTimerSec > 0f
@@ -70,25 +80,46 @@ class BotAiController(
             return cachedInput
         }
 
-        val lookAhead = if (snake.isBoosting) 355f else 245f
+        val lookAhead = if (snake.isBoosting) 380f else 260f
         evaluateForwardDangerRays(snake, world, lookAhead)
+
+        // Priority 0: Smooth Wall & Corner Repulsion + Boost Suppression (all difficulties)
+        val wallEscapeInput = tryWallAndCornerEscape(snake, world)
+        if (wallEscapeInput != null) {
+            cachedInput = wallEscapeInput
+            return cachedInput
+        }
 
         // Priority 1: Immediate Danger Avoidance (walls & enemy bodies)
         val centerClear = rayClearances[0]
         val innerMinClear = min(rayClearances[1], rayClearances[2])
         if (centerClear < 0.78f || innerMinClear < 0.52f) {
             var bestRayIdx = 0
-            var bestScore = -1f
+            var bestScore = -Float.MAX_VALUE
+            val centerDirAngle = atan2(world.arenaHeight * 0.5f - snake.headY, world.arenaWidth * 0.5f - snake.headX)
             for (r in RAY_OFFSETS_RAD.indices) {
-                val anglePenalty = abs(RAY_OFFSETS_RAD[r]) * 0.14f
-                val score = rayClearances[r] - anglePenalty
+                val anglePenalty = abs(RAY_OFFSETS_RAD[r]) * 0.12f
+                val candAngle = snake.angleRadians + RAY_OFFSETS_RAD[r]
+                val inwardBonus = if (nearBoundaryNow) {
+                    cos(normalizeAngle(candAngle - centerDirAngle)) * 0.25f
+                } else {
+                    0f
+                }
+                val score = rayClearances[r] - anglePenalty + inwardBonus
                 if (score > bestScore) {
                     bestScore = score
                     bestRayIdx = r
                 }
             }
             val escapeAngle = snake.angleRadians + RAY_OFFSETS_RAD[bestRayIdx]
-            if (centerClear < 0.44f && canAffordBoost(snake, reserveSegments = 6)) {
+            val wallInFront = nearBoundaryNow ||
+                rayWallClearances[0] < 0.75f ||
+                min(rayWallClearances[1], rayWallClearances[2]) < 0.60f
+
+            if (wallInFront) {
+                // Never boost near walls or corners: halving turn radius prevents wall slams
+                boostHoldTimerSec = 0f
+            } else if (raySnakeClearances[0] < 0.44f && canAffordBoost(snake, reserveSegments = 6)) {
                 boostHoldTimerSec = max(boostHoldTimerSec, 0.25f * difficulty.boostDurationScale)
             } else if (boostHoldTimerSec > 0.25f) {
                 // Trim offensive boost hold when swerving around an obstacle
@@ -114,6 +145,7 @@ class BotAiController(
         val tacticalInput = when (personality) {
             BotPersonality.HUNTER -> tryHunterIntercept(
                 snake = snake,
+                world = world,
                 playerRank = world.playerRank,
                 baseTargetRange = difficulty.senseRadius,
                 maxTargetRange = effectiveHunterRange,
@@ -143,6 +175,169 @@ class BotAiController(
         return cachedInput
     }
 
+    private fun tryWallAndCornerEscape(
+        snake: SnakeEntity,
+        world: ArenaWorldView,
+    ): ControlInput? {
+        val distLeft = snake.headX
+        val distRight = world.arenaWidth - snake.headX
+        val distTop = snake.headY
+        val distBottom = world.arenaHeight - snake.headY
+        val minWallDist = min(min(distLeft, distRight), min(distTop, distBottom))
+        val minXWall = min(distLeft, distRight)
+        val minYWall = min(distTop, distBottom)
+
+        val isCornerZone = minXWall < CORNER_DANGER_MARGIN && minYWall < CORNER_DANGER_MARGIN
+        val dangerMargin = if (isCornerZone) CORNER_WALL_ESCAPE_MARGIN else STRAIGHT_WALL_ESCAPE_MARGIN
+
+        if (minWallDist >= dangerMargin && !isCornerZone) {
+            committedEscapeTurnSign = 0
+            wallEscapeTimerSec = 0f
+            return null
+        }
+
+        var repelX = 0f
+        var repelY = 0f
+        if (distLeft < dangerMargin) {
+            val w = ((dangerMargin - distLeft) / dangerMargin).coerceIn(0f, 1f)
+            repelX += w * (0.45f + 0.85f * w)
+        }
+        if (distRight < dangerMargin) {
+            val w = ((dangerMargin - distRight) / dangerMargin).coerceIn(0f, 1f)
+            repelX -= w * (0.45f + 0.85f * w)
+        }
+        if (distTop < dangerMargin) {
+            val w = ((dangerMargin - distTop) / dangerMargin).coerceIn(0f, 1f)
+            repelY += w * (0.45f + 0.85f * w)
+        }
+        if (distBottom < dangerMargin) {
+            val w = ((dangerMargin - distBottom) / dangerMargin).coerceIn(0f, 1f)
+            repelY -= w * (0.45f + 0.85f * w)
+        }
+
+        val repelLen = hypot(repelX, repelY)
+        if (repelLen <= 0.001f) {
+            committedEscapeTurnSign = 0
+            return null
+        }
+
+        val normRepelX = repelX / repelLen
+        val normRepelY = repelY / repelLen
+        val hx = cos(snake.angleRadians)
+        val hy = sin(snake.angleRadians)
+        val inwardAlignment = hx * normRepelX + hy * normRepelY
+
+        // Suppress boost early whenever approaching or skimming a wall/corner so turn radius stays compact (~44.6px)
+        val boostSuppressMargin = if (isCornerZone) CORNER_BOOST_SUPPRESS_MARGIN else STRAIGHT_BOOST_SUPPRESS_MARGIN
+        if (minWallDist < boostSuppressMargin && (inwardAlignment < 0.68f || minWallDist < 230f)) {
+            boostHoldTimerSec = 0f
+        }
+
+        val hardWallProximity = minWallDist < (if (isCornerZone) 270f else 200f)
+        val movingTowardCloseWall = (distLeft < dangerMargin && hx < 0.22f) ||
+            (distRight < dangerMargin && hx > -0.22f) ||
+            (distTop < dangerMargin && hy < 0.22f) ||
+            (distBottom < dangerMargin && hy > -0.22f)
+        val cornerNeedsTurn = isCornerZone && minWallDist < CORNER_WALL_ESCAPE_MARGIN && inwardAlignment < 0.62f
+        val continuingEscape = wallEscapeTimerSec > 0f && inwardAlignment < 0.55f
+
+        if (!hardWallProximity && !movingTowardCloseWall && !cornerNeedsTurn && !continuingEscape) {
+            if (minWallDist > 260f && inwardAlignment > 0.60f) {
+                committedEscapeTurnSign = 0
+            }
+            return null
+        }
+
+        // Engage escape hysteresis and kill boost immediately
+        wallEscapeTimerSec = max(wallEscapeTimerSec, if (isCornerZone) 0.52f else 0.34f)
+        boostHoldTimerSec = 0f
+
+        val repelAngle = atan2(normRepelY, normRepelX)
+        val rawDiff = normalizeAngle(repelAngle - snake.angleRadians)
+
+        val chosenAngle: Float
+        if (abs(rawDiff) > 2.55f) {
+            // Nearly head-on into wall/corner: lock a consistent U-turn direction to prevent +-PI oscillation
+            if (committedEscapeTurnSign == 0) {
+                val leftSnakeScore = raySnakeClearances[3] + raySnakeClearances[5]
+                val rightSnakeScore = raySnakeClearances[4] + raySnakeClearances[6]
+                committedEscapeTurnSign = if (abs(leftSnakeScore - rightSnakeScore) > 0.12f) {
+                    if (leftSnakeScore > rightSnakeScore) -1 else 1
+                } else {
+                    val toCenterX = world.arenaWidth * 0.5f - snake.headX
+                    val toCenterY = world.arenaHeight * 0.5f - snake.headY
+                    val cross = hx * toCenterY - hy * toCenterX
+                    if (cross >= 0f) 1 else -1
+                }
+            }
+            chosenAngle = normalizeAngle(snake.angleRadians + committedEscapeTurnSign * 1.45f)
+        } else {
+            committedEscapeTurnSign = 0
+            var bestCandAngle = repelAngle
+            var bestScore = -Float.MAX_VALUE
+            for (offset in ESCAPE_CANDIDATE_OFFSETS_RAD) {
+                val candAngle = normalizeAngle(repelAngle + offset)
+                val cx = cos(candAngle)
+                val cy = sin(candAngle)
+                val wallAlignment = cx * normRepelX + cy * normRepelY
+                if (wallAlignment < 0.38f) continue
+
+                val snakeClear = computeDirectionalSnakeClearance(
+                    snake = snake,
+                    dirX = cx,
+                    dirY = cy,
+                    checkDist = 230f,
+                )
+                val score = snakeClear * 1.15f + wallAlignment * 0.45f
+                if (score > bestScore) {
+                    bestScore = score
+                    bestCandAngle = candAngle
+                }
+            }
+            chosenAngle = bestCandAngle
+        }
+
+        return ControlInput(
+            vectorX = cos(chosenAngle),
+            vectorY = sin(chosenAngle),
+            isBoostActive = false,
+        )
+    }
+
+    private fun computeDirectionalSnakeClearance(
+        snake: SnakeEntity,
+        dirX: Float,
+        dirY: Float,
+        checkDist: Float,
+    ): Float {
+        var minDist = checkDist
+        val headX = snake.headX
+        val headY = snake.headY
+        for (sIdx in nearbySnakesBuffer.indices) {
+            val other = nearbySnakesBuffer[sIdx]
+            val hitBuffer = snake.headRadius + other.bodyRadius + 28f
+            val hitBufferSq = hitBuffer * hitBuffer
+            val segments = other.segments
+            val step = if (segments.size > 40) 2 else 1
+            var segIdx = 0
+            while (segIdx < segments.size) {
+                val seg = segments[segIdx]
+                val toSegX = seg.x - headX
+                val toSegY = seg.y - headY
+                val proj = toSegX * dirX + toSegY * dirY
+                if (proj > 0f && proj < minDist) {
+                    val perpX = toSegX - dirX * proj
+                    val perpY = toSegY - dirY * proj
+                    if (perpX * perpX + perpY * perpY <= hitBufferSq) {
+                        minDist = proj
+                    }
+                }
+                segIdx += step
+            }
+        }
+        return (minDist / checkDist).coerceIn(0f, 1f)
+    }
+
     private fun evaluateForwardDangerRays(
         snake: SnakeEntity,
         world: ArenaWorldView,
@@ -150,7 +345,7 @@ class BotAiController(
     ) {
         val headX = snake.headX
         val headY = snake.headY
-        val margin = 45f
+        val margin = WALL_RAY_MARGIN
 
         val minX = headX - lookAhead
         val minY = headY - lookAhead
@@ -168,22 +363,23 @@ class BotAiController(
             val rayAngle = snake.angleRadians + RAY_OFFSETS_RAD[r]
             val rx = cos(rayAngle)
             val ry = sin(rayAngle)
-            var minDist = lookAhead
+            var minWallDist = lookAhead
+            var minSnakeDist = lookAhead
 
             // Wall ray-cast
             if (rx > 0.001f) {
                 val d = (world.arenaWidth - margin - headX) / rx
-                if (d in 0f..minDist) minDist = d
+                if (d < minWallDist) minWallDist = d.coerceAtLeast(0f)
             } else if (rx < -0.001f) {
                 val d = (margin - headX) / rx
-                if (d in 0f..minDist) minDist = d
+                if (d < minWallDist) minWallDist = d.coerceAtLeast(0f)
             }
             if (ry > 0.001f) {
                 val d = (world.arenaHeight - margin - headY) / ry
-                if (d in 0f..minDist) minDist = d
+                if (d < minWallDist) minWallDist = d.coerceAtLeast(0f)
             } else if (ry < -0.001f) {
                 val d = (margin - headY) / ry
-                if (d in 0f..minDist) minDist = d
+                if (d < minWallDist) minWallDist = d.coerceAtLeast(0f)
             }
 
             // Enemy snake body segment ray-cast
@@ -200,23 +396,28 @@ class BotAiController(
                     val toSegX = seg.x - headX
                     val toSegY = seg.y - headY
                     val proj = toSegX * rx + toSegY * ry
-                    if (proj > 0f && proj < minDist) {
+                    if (proj > 0f && proj < minSnakeDist) {
                         val perpX = toSegX - rx * proj
                         val perpY = toSegY - ry * proj
                         if (perpX * perpX + perpY * perpY <= hitBufferSq) {
-                            minDist = proj
+                            minSnakeDist = proj
                         }
                     }
                     segIdx += step
                 }
             }
 
-            rayClearances[r] = (minDist / lookAhead).coerceIn(0f, 1f)
+            val wallClear = (minWallDist / lookAhead).coerceIn(0f, 1f)
+            val snakeClear = (minSnakeDist / lookAhead).coerceIn(0f, 1f)
+            rayWallClearances[r] = wallClear
+            raySnakeClearances[r] = snakeClear
+            rayClearances[r] = min(wallClear, snakeClear)
         }
     }
 
     private fun tryHunterIntercept(
         snake: SnakeEntity,
+        world: ArenaWorldView,
         playerRank: Int,
         baseTargetRange: Float = difficulty.senseRadius,
         maxTargetRange: Float = baseTargetRange,
@@ -266,10 +467,13 @@ class BotAiController(
         val interceptorBoostSpeed = ArenaConfig.BASE_SPEED * ArenaConfig.BOOST_SPEED_MULTIPLIER
         val interceptTimeSec = (bestActualDist / interceptorBoostSpeed).coerceIn(0.28f, 0.90f)
         val leadDist = (target.currentSpeed * interceptTimeSec).coerceIn(85f, 260f)
+        val interceptPad = min(340f, min(world.arenaWidth, world.arenaHeight) * 0.25f)
         val interceptX = (target.headX + cos(target.angleRadians) * leadDist)
-            .coerceIn(220f, ArenaConfig.ARENA_WIDTH - 220f)
+            .coerceIn(interceptPad, world.arenaWidth - interceptPad)
         val interceptY = (target.headY + sin(target.angleRadians) * leadDist)
-            .coerceIn(220f, ArenaConfig.ARENA_HEIGHT - 220f)
+            .coerceIn(interceptPad, world.arenaHeight - interceptPad)
+
+        if (isPointInCornerOrWallHazard(interceptX, interceptY, world)) return null
 
         val desiredAngle = atan2(interceptY - snake.headY, interceptX - snake.headX)
         if (!isAngleSafe(snake, desiredAngle)) return null
@@ -280,7 +484,8 @@ class BotAiController(
             1f
         }
         val boostEngageDistance = 540f * difficulty.interceptRangeFactor * targetRangeBonus
-        if (bestActualDist < boostEngageDistance &&
+        if (!isNearBoundary(snake, world) &&
+            bestActualDist < boostEngageDistance &&
             canAffordBoost(snake, reserveSegments = difficulty.minBoostSpareSegments)
         ) {
             val holdDurationSec = if (snake.segments.size >= ArenaConfig.MIN_BOOST_SEGMENT_COUNT + 12) {
@@ -308,6 +513,7 @@ class BotAiController(
         for (i in foodQueryBuffer.indices) {
             val orb = foodQueryBuffer[i]
             if (orb.isConsumed || (!orb.isLootDrop && orb.points < 45)) continue
+            if (isPointInCornerOrWallHazard(orb.x, orb.y, world)) continue
             val dist = hypot(orb.x - snake.headX, orb.y - snake.headY)
             val score = (orb.points * 3.2f) / (dist + 50f)
             if (score > bestScore) {
@@ -322,7 +528,11 @@ class BotAiController(
         val angle = atan2(targetOrb.y - snake.headY, targetOrb.x - snake.headX)
         val dist = hypot(targetOrb.x - snake.headX, targetOrb.y - snake.headY)
 
-        if (dist < 350f && canAffordBoost(snake, reserveSegments = 8)) {
+        if (!isNearBoundary(snake, world) &&
+            rayWallClearances[0] > 0.78f &&
+            dist < 350f &&
+            canAffordBoost(snake, reserveSegments = 8)
+        ) {
             boostHoldTimerSec = max(boostHoldTimerSec, 0.30f * difficulty.boostDurationScale)
         }
 
@@ -341,7 +551,7 @@ class BotAiController(
             if (dist < 220f && other.isBoosting) {
                 val awayAngle = atan2(snake.headY - other.headY, snake.headX - other.headX)
                 if (isAngleSafe(snake, awayAngle)) {
-                    if (canAffordBoost(snake, reserveSegments = 6)) {
+                    if (!isNearBoundary(snake, world) && canAffordBoost(snake, reserveSegments = 6)) {
                         boostHoldTimerSec = max(boostHoldTimerSec, 0.25f * difficulty.boostDurationScale)
                     }
                     return ControlInput(
@@ -354,6 +564,7 @@ class BotAiController(
         }
         val opportunisticIntercept = tryHunterIntercept(
             snake = snake,
+            world = world,
             playerRank = Int.MAX_VALUE,
             maxTargetRange = TACTICIAN_BASE_INTERCEPT_RANGE * difficulty.interceptRangeFactor,
         )
@@ -370,6 +581,7 @@ class BotAiController(
         for (i in foodQueryBuffer.indices) {
             val orb = foodQueryBuffer[i]
             if (orb.isConsumed) continue
+            if (isPointInCornerOrWallHazard(orb.x, orb.y, world)) continue
             val dx = orb.x - snake.headX
             val dy = orb.y - snake.headY
             val dist = hypot(dx, dy)
@@ -411,16 +623,31 @@ class BotAiController(
     }
 
     private fun isNearBoundary(snake: SnakeEntity, world: ArenaWorldView): Boolean {
-        val margin = 290f
+        val margin = BOUNDARY_SENSE_MARGIN
         return snake.headX < margin ||
             snake.headX > world.arenaWidth - margin ||
             snake.headY < margin ||
             snake.headY > world.arenaHeight - margin
     }
 
+    private fun isPointInCornerOrWallHazard(
+        x: Float,
+        y: Float,
+        world: ArenaWorldView,
+    ): Boolean {
+        val minSpan = min(world.arenaWidth, world.arenaHeight)
+        val wallMargin = min(FOOD_WALL_HAZARD_MARGIN, minSpan * 0.20f)
+        val cornerMargin = min(CORNER_HAZARD_EXCLUSION, minSpan * 0.30f)
+        val minX = min(x, world.arenaWidth - x)
+        val minY = min(y, world.arenaHeight - y)
+        return minX < wallMargin ||
+            minY < wallMargin ||
+            (minX < cornerMargin && minY < cornerMargin)
+    }
+
     private fun isAngleSafe(snake: SnakeEntity, desiredAngle: Float): Boolean {
         val diff = normalizeAngle(desiredAngle - snake.angleRadians)
-        // Map desired angle difference to nearest forward ray clearance check
+        // Map desired angle difference to nearest forward/lateral ray clearance check
         var closestIdx = 0
         var closestDiff = Float.MAX_VALUE
         for (i in RAY_OFFSETS_RAD.indices) {
@@ -446,12 +673,18 @@ class BotAiController(
     }
 
     private fun computeInwardCruiseAngle(snake: SnakeEntity, world: ArenaWorldView): Float {
-        val margin = 520f
+        val distL = snake.headX
+        val distR = world.arenaWidth - snake.headX
+        val distT = snake.headY
+        val distB = world.arenaHeight - snake.headY
+        val minX = min(distL, distR)
+        val minY = min(distT, distB)
+        val margin = if (minX < 760f && minY < 760f) 760f else 640f
         return if (
-            snake.headX < margin ||
-            snake.headX > world.arenaWidth - margin ||
-            snake.headY < margin ||
-            snake.headY > world.arenaHeight - margin
+            distL < margin ||
+            distR < margin ||
+            distT < margin ||
+            distB < margin
         ) {
             atan2(world.arenaHeight * 0.5f - snake.headY, world.arenaWidth * 0.5f - snake.headX)
         } else {
@@ -476,6 +709,18 @@ class BotAiController(
         private const val OUTER_RAY_OFFSET_RAD = 0.92f
         private const val SAFE_RAY_CLEARANCE_THRESHOLD = 0.48f
         private const val SHARP_TURN_INNER_CLEARANCE_THRESHOLD = 0.58f
-        private val RAY_OFFSETS_RAD = floatArrayOf(0f, -0.42f, 0.42f, -0.92f, 0.92f)
+
+        private const val WALL_RAY_MARGIN = 95f
+        private const val BOUNDARY_SENSE_MARGIN = 380f
+        private const val STRAIGHT_WALL_ESCAPE_MARGIN = 310f
+        private const val CORNER_WALL_ESCAPE_MARGIN = 400f
+        private const val CORNER_DANGER_MARGIN = 460f
+        private const val STRAIGHT_BOOST_SUPPRESS_MARGIN = 340f
+        private const val CORNER_BOOST_SUPPRESS_MARGIN = 440f
+        private const val FOOD_WALL_HAZARD_MARGIN = 220f
+        private const val CORNER_HAZARD_EXCLUSION = 380f
+
+        private val RAY_OFFSETS_RAD = floatArrayOf(0f, -0.42f, 0.42f, -0.92f, 0.92f, -1.52f, 1.52f)
+        private val ESCAPE_CANDIDATE_OFFSETS_RAD = floatArrayOf(0f, -0.45f, 0.45f, -0.88f, 0.88f)
     }
 }

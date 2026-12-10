@@ -73,19 +73,48 @@ class BotManager(
         pendingRespawns.clear()
         nextBotSerial = 1
 
+        val apexEnd = profile.apexCount
+        val heavyEnd = apexEnd + profile.heavyCount
+        val midEnd = heavyEnd + profile.midCount
+        val smallCount = (activeTargetBots - midEnd).coerceAtLeast(1)
+
         for (slot in 0 until activeTargetBots) {
             val (initialSegs, initialScore) = when {
-                slot < 3 -> {
-                    val segs = profile.tier1MinSize + random.nextInt(profile.tier1RandomSpan)
-                    segs to (segs * 12 + random.nextInt(220))
+                slot < apexEnd -> {
+                    val segs = sampleStratifiedBandSize(
+                        indexInTier = slot,
+                        tierCount = profile.apexCount,
+                        minSize = profile.apexMinSize,
+                        maxSize = profile.apexMaxSize,
+                    )
+                    segs to (segs * 14 + random.nextInt(260))
                 }
-                slot < 10 -> {
-                    val segs = profile.tier2MinSize + random.nextInt(profile.tier2RandomSpan)
-                    segs to (segs * 9 + random.nextInt(140))
+                slot < heavyEnd -> {
+                    val segs = sampleStratifiedBandSize(
+                        indexInTier = slot - apexEnd,
+                        tierCount = profile.heavyCount,
+                        minSize = profile.heavyMinSize,
+                        maxSize = profile.heavyMaxSize,
+                    )
+                    segs to (segs * 11 + random.nextInt(180))
+                }
+                slot < midEnd -> {
+                    val segs = sampleStratifiedBandSize(
+                        indexInTier = slot - heavyEnd,
+                        tierCount = profile.midCount,
+                        minSize = profile.midMinSize,
+                        maxSize = profile.midMaxSize,
+                    )
+                    segs to (segs * 8 + random.nextInt(110))
                 }
                 else -> {
-                    val segs = profile.tier3MinSize + random.nextInt(profile.tier3RandomSpan)
-                    segs to (segs * 4 + random.nextInt(60))
+                    val segs = sampleStratifiedBandSize(
+                        indexInTier = slot - midEnd,
+                        tierCount = smallCount,
+                        minSize = profile.smallMinSize,
+                        maxSize = profile.smallMaxSize,
+                    )
+                    segs to (segs * 4 + random.nextInt(50))
                 }
             }
             val (bot, controller) = createBot(
@@ -99,6 +128,26 @@ class BotManager(
             snakes.add(bot)
             controllers[bot.id] = controller
             botSlotById[bot.id] = slot
+        }
+    }
+
+    private fun sampleStratifiedBandSize(
+        indexInTier: Int,
+        tierCount: Int,
+        minSize: Int,
+        maxSize: Int,
+    ): Int {
+        val count = tierCount.coerceAtLeast(1)
+        val clampedIdx = indexInTier.coerceIn(0, count - 1)
+        val totalSpan = (maxSize - minSize).coerceAtLeast(1)
+        val bandHigh = maxSize - (totalSpan * clampedIdx) / count
+        val bandLow = maxSize - (totalSpan * (clampedIdx + 1)) / count
+        val jitterLow = (bandLow - 1).coerceAtLeast(minSize)
+        val jitterHigh = (bandHigh + 1).coerceAtMost(maxSize)
+        return if (jitterHigh <= jitterLow) {
+            jitterLow
+        } else {
+            jitterLow + random.nextInt(jitterHigh - jitterLow + 1)
         }
     }
 
@@ -226,10 +275,14 @@ class BotManager(
         occupiedSnakes: List<SnakeEntity>,
     ): Pair<SnakeEntity, BotAiController> {
         val profile = DifficultyTuning.profileFor(activeDifficulty)
-        val minSegs = profile.tier3MinSize
-        val maxSegs = (profile.tier2MinSize + 6).coerceAtLeast(minSegs + 1)
+        val minSegs = profile.smallMinSize
+        val maxSegs = if (random.nextFloat() < 0.22f) {
+            profile.midMaxSize.coerceAtLeast(minSegs + 1)
+        } else {
+            ((profile.smallMaxSize + profile.midMinSize) / 2 + 8).coerceAtLeast(minSegs + 1)
+        }
         val initialSegs = minSegs + random.nextInt(maxSegs - minSegs + 1)
-        val initialScore = initialSegs * 8 + random.nextInt(90)
+        val initialScore = initialSegs * 7 + random.nextInt(80)
         return createBot(
             slot = slot,
             playerSnake = playerSnake,
@@ -248,7 +301,8 @@ class BotManager(
         initialScore: Int,
         withSpawnShield: Boolean,
     ): Pair<SnakeEntity, BotAiController> {
-        val (spawnX, spawnY) = findRandomSafeSpawnPoint(playerSnake, occupiedSnakes)
+        val spawnMargin = if (initialSegmentsCount >= 100) 1150f else ArenaConfig.BOT_SPAWN_MARGIN
+        val (spawnX, spawnY) = findRandomSafeSpawnPoint(playerSnake, occupiedSnakes, spawnMargin)
         val centerAngle = atan2(
             ArenaConfig.ARENA_HEIGHT * 0.5f - spawnY,
             ArenaConfig.ARENA_WIDTH * 0.5f - spawnX,
@@ -278,9 +332,6 @@ class BotManager(
         val serial = nextBotSerial++
         val callsign = BOT_CALLSIGNS[(serial - 1) % BOT_CALLSIGNS.size]
 
-        val growthBonus = ((initialSegmentsCount - ArenaConfig.INITIAL_SEGMENT_COUNT) * 0.06f)
-            .coerceIn(0f, 6.5f)
-
         val bot = SnakeEntity(
             id = "bot_${slot}_$serial",
             displayName = callsign,
@@ -297,8 +348,8 @@ class BotManager(
             isBoosting = false,
             spawnProtectionSec = if (withSpawnShield) ArenaConfig.SPAWN_PROTECTION_SEC else 0f,
             personality = personality,
-            headRadius = ArenaConfig.BASE_HEAD_RADIUS + growthBonus,
-            bodyRadius = ArenaConfig.BASE_BODY_RADIUS + growthBonus * 0.9f,
+            headRadius = ArenaConfig.computeHeadRadius(initialSegmentsCount),
+            bodyRadius = ArenaConfig.computeBodyRadius(initialSegmentsCount),
             segments = segments,
             pathHistory = pathBuffer,
         )
@@ -315,10 +366,10 @@ class BotManager(
     private fun findRandomSafeSpawnPoint(
         playerSnake: SnakeEntity?,
         occupiedSnakes: List<SnakeEntity>,
+        margin: Float = ArenaConfig.BOT_SPAWN_MARGIN,
     ): Pair<Float, Float> {
-        val margin = ArenaConfig.BOT_SPAWN_MARGIN
-        val spanX = ArenaConfig.ARENA_WIDTH - margin * 2f
-        val spanY = ArenaConfig.ARENA_HEIGHT - margin * 2f
+        val spanX = (ArenaConfig.ARENA_WIDTH - margin * 2f).coerceAtLeast(100f)
+        val spanY = (ArenaConfig.ARENA_HEIGHT - margin * 2f).coerceAtLeast(100f)
 
         var bestX = margin + random.nextFloat() * spanX
         var bestY = margin + random.nextFloat() * spanY

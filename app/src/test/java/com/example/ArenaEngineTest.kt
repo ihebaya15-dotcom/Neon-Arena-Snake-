@@ -1420,20 +1420,26 @@ class ArenaEngineTest {
         val easyBots = engine.snakes.filter { !it.isPlayer }
         assertEquals(14, easyBots.size)
         assertEquals(900, engine.foodOrbs.size)
-        assertTrue(easyBots.take(3).all { it.segments.size in 34..42 })
-        assertTrue(easyBots.drop(3).take(7).all { it.segments.size in 22..28 })
+        assertTrue(easyBots.take(1).all { it.segments.size in 115..148 })
+        assertTrue(easyBots.drop(1).take(3).all { it.segments.size in 58..96 })
+        assertTrue(easyBots.drop(4).take(4).all { it.segments.size in 28..52 })
+        assertTrue(easyBots.drop(8).all { it.segments.size in 12..25 })
 
         engine.startNewGame(SnakeSkins.CYBER_CYAN, currentBestScore = 0, spawnBots = true, difficulty = BotDifficulty.MEDIUM)
         val mediumBots = engine.snakes.filter { !it.isPlayer }
         assertEquals(17, mediumBots.size)
         assertEquals(750, engine.foodOrbs.size)
-        assertTrue(mediumBots.take(3).all { it.segments.size in 50..62 })
+        assertTrue(mediumBots.take(2).all { it.segments.size in 145..195 })
+        assertTrue(mediumBots.drop(2).take(4).all { it.segments.size in 65..120 })
+        assertTrue(mediumBots.drop(11).all { it.segments.size in 12..26 })
 
         engine.startNewGame(SnakeSkins.CYBER_CYAN, currentBestScore = 0, spawnBots = true, difficulty = BotDifficulty.HARD)
         val hardBots = engine.snakes.filter { !it.isPlayer }
         assertEquals(20, hardBots.size)
         assertEquals(750, engine.foodOrbs.size)
-        assertTrue(hardBots.take(3).all { it.segments.size in 75..95 })
+        assertTrue(hardBots.take(2).all { it.segments.size in 165..230 })
+        assertTrue(hardBots.drop(2).take(5).all { it.segments.size in 78..138 })
+        assertTrue(hardBots.drop(13).all { it.segments.size in 12..28 })
     }
 
     @Test
@@ -2837,5 +2843,226 @@ class ArenaEngineTest {
         buffer.loadFromEyeCardNeck(width = 320f, height = 152f, bodyRadius = 20f, segmentCount = 8)
         assertEquals(-777f, buffer.xs[2], 0.0001f)
     }
+
+    @Test
+    fun botAi_escapesAllFourCornersAcrossAllDifficultiesEvenWithCornerLootBait() {
+        val corners = listOf(
+            Triple(6640f, 6640f, (kotlin.math.PI / 4.0).toFloat()),          // Bottom-Right heading SE
+            Triple(360f, 6640f, (3.0 * kotlin.math.PI / 4.0).toFloat()),     // Bottom-Left heading SW
+            Triple(360f, 360f, (-3.0 * kotlin.math.PI / 4.0).toFloat()),     // Top-Left heading NW
+            Triple(6640f, 360f, (-kotlin.math.PI / 4.0).toFloat()),          // Top-Right heading NE
+        )
+
+        for (difficulty in BotDifficulty.entries) {
+            for ((cornerIdx, startState) in corners.withIndex()) {
+                val (startX, startY, startAngle) = startState
+                val engine = ArenaEngine(foodSpawner = com.example.game.engine.FoodSpawner(kotlin.random.Random(100 + cornerIdx)))
+                engine.startNewGame(SnakeSkins.CYBER_CYAN, currentBestScore = 0, spawnBots = false, difficulty = difficulty)
+                engine.playerController.updateJoystickVector(0f, -1f)
+
+                val baitX = if (startX > 3500f) ArenaConfig.ARENA_WIDTH - 120f else 120f
+                val baitY = if (startY > 3500f) ArenaConfig.ARENA_HEIGHT - 120f else 120f
+                val mutableOrbs = engine.foodOrbs as MutableList<FoodOrb>
+                mutableOrbs.clear()
+                mutableOrbs.add(
+                    FoodOrb(
+                        id = 9501,
+                        x = baitX,
+                        y = baitY,
+                        radius = ArenaConfig.LOOT_ORB_RADIUS,
+                        points = ArenaConfig.LOOT_ORB_POINTS,
+                        growthValue = ArenaConfig.LOOT_ORB_GROWTH,
+                        colorIndex = 2,
+                        pulsePhase = 0f,
+                        isLootDrop = true,
+                    ),
+                )
+
+                val botSegments = MutableList(30) { idx ->
+                    Vec2(
+                        startX - kotlin.math.cos(startAngle) * idx * ArenaConfig.SEGMENT_SPACING,
+                        startY - kotlin.math.sin(startAngle) * idx * ArenaConfig.SEGMENT_SPACING,
+                    )
+                }
+                val bot = SnakeEntity(
+                    id = "corner_bot_${difficulty.name}_$cornerIdx",
+                    displayName = "CORNER-$cornerIdx",
+                    isPlayer = false,
+                    skin = SnakeSkins.PLASMA_MAGENTA,
+                    headX = startX,
+                    headY = startY,
+                    angleRadians = startAngle,
+                    currentSpeed = ArenaConfig.BASE_SPEED * ArenaConfig.BOOST_SPEED_MULTIPLIER,
+                    targetLength = 30f,
+                    score = 300,
+                    foodEatenCount = 0,
+                    isBoosting = true,
+                    spawnProtectionSec = 0f,
+                    personality = com.example.game.model.BotPersonality.SCAVENGER,
+                    segments = botSegments,
+                )
+                val controller = com.example.game.engine.BotAiController(
+                    personality = com.example.game.model.BotPersonality.SCAVENGER,
+                    botSlot = 1,
+                    difficulty = difficulty,
+                    random = kotlin.random.Random(42),
+                )
+                engine.registerSnake(bot, controller)
+
+                var sawBoostSuppressedNearCorner = false
+                repeat(180) {
+                    val outcome = engine.step(1f / 60f)
+                    assertTrue(outcome is EngineStepOutcome.Running)
+                    assertTrue(
+                        "Bot ($difficulty corner=$cornerIdx) suicided at (${bot.headX}, ${bot.headY})",
+                        bot.isAlive,
+                    )
+                    if (!bot.isBoosting) {
+                        sawBoostSuppressedNearCorner = true
+                    }
+                }
+                assertTrue(
+                    "Bot ($difficulty corner=$cornerIdx) should suppress boost near corner",
+                    sawBoostSuppressedNearCorner,
+                )
+                val distFromEdgeX = minOf(bot.headX, ArenaConfig.ARENA_WIDTH - bot.headX)
+                val distFromEdgeY = minOf(bot.headY, ArenaConfig.ARENA_HEIGHT - bot.headY)
+                assertTrue(
+                    "Bot ($difficulty corner=$cornerIdx) should steer cleanly out of corner (x=${bot.headX}, y=${bot.headY})",
+                    distFromEdgeX > 260f && distFromEdgeY > 260f,
+                )
+            }
+        }
+    }
+
+    @Test
+    fun botAi_headOnWallUturnAndCornerLootExclusion_preventsWallSlamAndOscillation() {
+        val engine = ArenaEngine(foodSpawner = com.example.game.engine.FoodSpawner(kotlin.random.Random(77)))
+        engine.startNewGame(SnakeSkins.CYBER_CYAN, currentBestScore = 0, spawnBots = false, difficulty = BotDifficulty.HARD)
+
+        // Place HUNTER bot heading dead-on East (0 rad) at x=6760 toward right wall
+        val wallBot = SnakeEntity(
+            id = "wall_uturn_bot",
+            displayName = "UTURN",
+            isPlayer = false,
+            skin = SnakeSkins.SOLAR_GOLD,
+            headX = 6760f,
+            headY = 3500f,
+            angleRadians = 0f,
+            currentSpeed = ArenaConfig.BASE_SPEED * ArenaConfig.BOOST_SPEED_MULTIPLIER,
+            targetLength = 28f,
+            score = 280,
+            foodEatenCount = 0,
+            isBoosting = true,
+            spawnProtectionSec = 0f,
+            personality = com.example.game.model.BotPersonality.HUNTER,
+            segments = MutableList(28) { idx -> Vec2(6760f - idx * ArenaConfig.SEGMENT_SPACING, 3500f) },
+        )
+        val controller = com.example.game.engine.BotAiController(
+            personality = com.example.game.model.BotPersonality.HUNTER,
+            botSlot = 0,
+            difficulty = BotDifficulty.HARD,
+            random = kotlin.random.Random(9),
+        )
+        engine.registerSnake(wallBot, controller)
+
+        // First sample must immediately kill boost and initiate a decisive turn away from East wall
+        repeat(150) {
+            engine.step(1f / 60f)
+            assertTrue("Head-on wall bot died at x=${wallBot.headX}, y=${wallBot.headY}", wallBot.isAlive)
+        }
+        assertTrue(
+            "Bot should complete U-turn away from East wall (x=${wallBot.headX})",
+            wallBot.headX < 6500f,
+        )
+
+        // Corner loot exclusion check: bot near (6500, 6500) must ignore 80pt corner bait at (6850, 6850)
+        // and prefer safe interior food at (6220, 6220)
+        val grid = com.example.game.engine.ArenaSpatialGrid()
+        val cornerBait = FoodOrb(id = 9601, x = 6850f, y = 6850f, radius = 13f, points = 80, growthValue = 1.35f, colorIndex = 1, pulsePhase = 0f, isLootDrop = true)
+        val interiorOrb = FoodOrb(id = 9602, x = 6260f, y = 6260f, radius = 9f, points = 12, growthValue = 0.7f, colorIndex = 2, pulsePhase = 0f)
+        val scavenger = SnakeEntity(
+            id = "scav_corner",
+            displayName = "SCAV",
+            isPlayer = false,
+            skin = SnakeSkins.TOXIC_LIME,
+            headX = 6500f,
+            headY = 6500f,
+            angleRadians = (-3.0 * kotlin.math.PI / 4.0).toFloat(), // Facing inward NW
+            currentSpeed = ArenaConfig.BASE_SPEED,
+            targetLength = 22f,
+            score = 120,
+            foodEatenCount = 0,
+            spawnProtectionSec = 0f,
+            personality = com.example.game.model.BotPersonality.SCAVENGER,
+            segments = MutableList(22) { idx -> Vec2(6500f + idx * 9.5f, 6500f + idx * 9.5f) },
+        )
+        val world = object : com.example.game.engine.ArenaWorldView {
+            override val arenaWidth = ArenaConfig.ARENA_WIDTH
+            override val arenaHeight = ArenaConfig.ARENA_HEIGHT
+            override val foodOrbs = listOf(cornerBait, interiorOrb)
+            override val snakes = listOf(scavenger)
+            override val spatialGrid = grid
+        }
+        grid.rebuildFoodGrid(world.foodOrbs)
+        grid.rebuildSnakeGrid(world.snakes)
+
+        val scavController = com.example.game.engine.BotAiController(
+            personality = com.example.game.model.BotPersonality.SCAVENGER,
+            botSlot = 1,
+            difficulty = BotDifficulty.MEDIUM,
+            random = kotlin.random.Random(15),
+        )
+        val decision = scavController.sampleInput(scavenger, world, 0.016f)
+        assertFalse("Bot must not boost toward corner bait", decision.isBoostActive)
+        assertTrue(
+            "Bot must steer inward toward safe orb instead of corner bait (vx=${decision.vectorX}, vy=${decision.vectorY})",
+            decision.vectorX < -0.3f && decision.vectorY < -0.3f,
+        )
+    }
+
+    @Test
+    fun initialBotPyramid_deliversWideLengthSpreadAndDistinctVisualGirthFromFirstSecond() {
+        val engine = ArenaEngine()
+        engine.startNewGame(
+            SnakeSkins.CYBER_CYAN,
+            currentBestScore = 0,
+            spawnBots = true,
+            difficulty = BotDifficulty.MEDIUM,
+        )
+        val player = engine.playerSnake!!
+        assertEquals(20, player.segments.size)
+        assertEquals(ArenaConfig.BASE_BODY_RADIUS, player.bodyRadius, 0.001f)
+        assertEquals(ArenaConfig.BASE_HEAD_RADIUS, player.headRadius, 0.001f)
+
+        val bots = engine.snakes.filter { !it.isPlayer }
+        val minBotLen = bots.minOf { it.segments.size }
+        val maxBotLen = bots.maxOf { it.segments.size }
+        assertTrue("Smallest starting bots should start near 12..18 (got $minBotLen)", minBotLen in 12..18)
+        assertTrue("Apex starting giant on Medium should exceed 170+ segments (got $maxBotLen)", maxBotLen >= 170)
+        assertTrue("Spread across initial bots should be >= 150 segments (got ${maxBotLen - minBotLen})", (maxBotLen - minBotLen) >= 150)
+
+        val smallBot = bots.minBy { it.segments.size }
+        val giantBot = bots.maxBy { it.segments.size }
+        assertTrue("Small bot should appear visibly slimmer than player (${smallBot.bodyRadius} < ${player.bodyRadius})", smallBot.bodyRadius < player.bodyRadius - 0.5f)
+        assertTrue("Giant bot should appear visibly thicker than player (${giantBot.bodyRadius} >= 22.5)", giantBot.bodyRadius >= 22.5f)
+
+        // Step 1 frame and verify giant keeps full length & consistent bodyRadius without shrinking
+        val giantInitialLen = giantBot.segments.size
+        val giantInitialRadius = giantBot.bodyRadius
+        engine.step(1f / 60f)
+        assertEquals(giantInitialLen, giantBot.segments.size)
+        assertEquals(giantInitialRadius, giantBot.bodyRadius, 0.001f)
+
+        // Top 3 leaderboard at start should reflect clear hierarchy rather than clustered identical sizes
+        val hud = engine.buildHudSnapshot(forceRefreshFoodBlips = true)
+        assertEquals(3, hud.topThree.size)
+        assertTrue(
+            "Leaderboard #1 (${hud.topThree[0].length}) should clearly lead #3 (${hud.topThree[2].length})",
+            hud.topThree[0].length >= hud.topThree[2].length + 45,
+        )
+    }
 }
+
+
 

@@ -831,10 +831,8 @@ class ArenaEngine(
         snake.headX += cos(snake.angleRadians) * snake.currentSpeed * dt
         snake.headY += sin(snake.angleRadians) * snake.currentSpeed * dt
 
-        val growthBonus = ((snake.segments.size - ArenaConfig.INITIAL_SEGMENT_COUNT) * 0.06f)
-            .coerceIn(0f, 6.5f)
-        snake.headRadius = ArenaConfig.BASE_HEAD_RADIUS + growthBonus
-        snake.bodyRadius = ArenaConfig.BASE_BODY_RADIUS + growthBonus * 0.9f
+        snake.headRadius = ArenaConfig.computeHeadRadius(snake.segments.size)
+        snake.bodyRadius = ArenaConfig.computeBodyRadius(snake.segments.size)
 
         updateSegmentsChain(snake)
 

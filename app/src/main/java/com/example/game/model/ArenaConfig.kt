@@ -69,18 +69,38 @@ object ArenaConfig {
     const val MAGNET_BOOSTER_PULL_SPEED = 780f
     const val SCORE_2X_DURATION_SEC = 12.0f
     const val FREE_TURBO_DURATION_SEC = 9.0f
+
+    fun computeGrowthRadiusOffset(segmentCount: Int): Float {
+        val delta = segmentCount - INITIAL_SEGMENT_COUNT
+        return if (delta >= 0) {
+            (kotlin.math.sqrt(delta.toFloat()) * 0.78f).coerceIn(0f, 11.5f)
+        } else {
+            (delta * 0.25f).coerceIn(-2.0f, 0f)
+        }
+    }
+
+    fun computeHeadRadius(segmentCount: Int): Float =
+        BASE_HEAD_RADIUS + computeGrowthRadiusOffset(segmentCount)
+
+    fun computeBodyRadius(segmentCount: Int): Float =
+        BASE_BODY_RADIUS + computeGrowthRadiusOffset(segmentCount) * 0.9f
 }
 
 data class DifficultyProfile(
     val targetBots: Int,
     val minBots: Int,
     val maxBots: Int,
-    val tier1MinSize: Int,
-    val tier1RandomSpan: Int,
-    val tier2MinSize: Int,
-    val tier2RandomSpan: Int,
-    val tier3MinSize: Int,
-    val tier3RandomSpan: Int,
+    val apexCount: Int,
+    val apexMinSize: Int,
+    val apexMaxSize: Int,
+    val heavyCount: Int,
+    val heavyMinSize: Int,
+    val heavyMaxSize: Int,
+    val midCount: Int,
+    val midMinSize: Int,
+    val midMaxSize: Int,
+    val smallMinSize: Int,
+    val smallMaxSize: Int,
     val respawnDelaySec: Float,
     val targetFoodCount: Int,
 )
@@ -90,12 +110,17 @@ object DifficultyTuning {
         targetBots = 14,
         minBots = 12,
         maxBots = 16,
-        tier1MinSize = 34,
-        tier1RandomSpan = 9,   // 34..42 segments
-        tier2MinSize = 22,
-        tier2RandomSpan = 7,   // 22..28 segments
-        tier3MinSize = 14,
-        tier3RandomSpan = 6,   // 14..19 segments
+        apexCount = 1,
+        apexMinSize = 115,
+        apexMaxSize = 148,
+        heavyCount = 3,
+        heavyMinSize = 58,
+        heavyMaxSize = 96,
+        midCount = 4,
+        midMinSize = 28,
+        midMaxSize = 52,
+        smallMinSize = 12,
+        smallMaxSize = 25,
         respawnDelaySec = 1.8f,
         targetFoodCount = 900,
     )
@@ -104,12 +129,17 @@ object DifficultyTuning {
         targetBots = 17,
         minBots = 15,
         maxBots = 19,
-        tier1MinSize = 50,
-        tier1RandomSpan = 13,  // 50..62 segments
-        tier2MinSize = 28,
-        tier2RandomSpan = 11,  // 28..38 segments
-        tier3MinSize = 16,
-        tier3RandomSpan = 9,   // 16..24 segments
+        apexCount = 2,
+        apexMinSize = 145,
+        apexMaxSize = 195,
+        heavyCount = 4,
+        heavyMinSize = 65,
+        heavyMaxSize = 120,
+        midCount = 5,
+        midMinSize = 30,
+        midMaxSize = 58,
+        smallMinSize = 12,
+        smallMaxSize = 26,
         respawnDelaySec = 0.9f,
         targetFoodCount = ArenaConfig.TARGET_FOOD_COUNT,
     )
@@ -118,12 +148,17 @@ object DifficultyTuning {
         targetBots = 20,
         minBots = 18,
         maxBots = 22,
-        tier1MinSize = 75,
-        tier1RandomSpan = 21,  // 75..95 segments
-        tier2MinSize = 38,
-        tier2RandomSpan = 15,  // 38..52 segments
-        tier3MinSize = 16,
-        tier3RandomSpan = 12,  // 16..27 segments
+        apexCount = 2,
+        apexMinSize = 165,
+        apexMaxSize = 230,
+        heavyCount = 5,
+        heavyMinSize = 78,
+        heavyMaxSize = 138,
+        midCount = 6,
+        midMinSize = 34,
+        midMaxSize = 70,
+        smallMinSize = 12,
+        smallMaxSize = 28,
         respawnDelaySec = 0.25f,
         targetFoodCount = ArenaConfig.TARGET_FOOD_COUNT,
     )
