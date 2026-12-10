@@ -8,13 +8,11 @@ import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
-import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -43,7 +41,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowForward
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Bolt
-import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.EmojiEvents
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Settings
@@ -90,7 +87,6 @@ import com.example.game.model.EyeStyle
 import com.example.game.model.HubSection
 import com.example.game.model.PlayerProgress
 import com.example.game.model.SnakeSkin
-import com.example.game.model.SnakeSkins
 import com.example.game.model.StoreCategory
 import com.example.game.model.TrailStyle
 import com.example.game.model.UiAccentPreset
@@ -111,6 +107,7 @@ import com.example.ui.theme.SolarGold
 import com.example.ui.theme.SpaceObsidian
 import com.example.ui.theme.forHubContentOnFill
 import com.example.ui.theme.forHubText
+import com.example.ui.viewmodel.StorePurchaseSuccess
 import com.example.ui.viewmodel.StoreValidationFeedback
 import kotlin.math.PI
 import kotlin.math.cos
@@ -122,6 +119,7 @@ fun NeonHubScreen(
     activeStoreCategory: StoreCategory,
     progress: PlayerProgress,
     storeValidationFeedback: StoreValidationFeedback?,
+    storePurchaseSuccess: StorePurchaseSuccess?,
     onSelectSection: (HubSection) -> Unit,
     onSelectStoreCategory: (StoreCategory) -> Unit,
     onSelectSkin: (SnakeSkin) -> Unit,
@@ -132,6 +130,7 @@ fun NeonHubScreen(
     onPurchaseOrEquipTrail: (TrailStyle) -> Unit,
     onPurchaseOrEquipEye: (EyeStyle) -> Unit,
     onDismissStoreValidationFeedback: () -> Unit,
+    onDismissStorePurchaseSuccess: () -> Unit,
     onClaimChallenge: (String) -> Unit,
     onOpenSettings: () -> Unit,
     onStartGame: () -> Unit,
@@ -179,6 +178,8 @@ fun NeonHubScreen(
         targetValue = if (isWhiteHub) CyberWhiteGrid.copy(alpha = 0.56f) else GridLineBlue.copy(alpha = 0.42f),
         label = "hub_grid_color",
     )
+
+    val claimableChallengesCount = ChallengeCatalog.claimableCount(progress)
 
     Box(
         modifier = modifier
@@ -288,7 +289,7 @@ fun NeonHubScreen(
             bottomBar = {
                 HubBottomNavigationBar(
                     activeSection = activeSection,
-                    claimableChallengesCount = ChallengeCatalog.claimableCount(progress),
+                    claimableChallengesCount = claimableChallengesCount,
                     accentColor = coordinatedAccent,
                     secondaryAccent = secondaryAccent,
                     onSelectSection = onSelectSection,
@@ -317,7 +318,6 @@ fun NeonHubScreen(
                                 secondaryAccent = secondaryAccent,
                                 wavePhase = wavePhase,
                                 glowPulse = glowPulse,
-                                onSelectSkin = onSelectSkin,
                                 onOpenCustomize = { onSelectSection(HubSection.CUSTOMIZE) },
                                 onOpenRecord = { onSelectSection(HubSection.RECORD) },
                                 onStartGame = onStartGame,
@@ -329,11 +329,15 @@ fun NeonHubScreen(
                                 accentColor = coordinatedAccent,
                                 wavePhase = wavePhase,
                                 validationFeedback = storeValidationFeedback,
+                                purchaseSuccess = storePurchaseSuccess,
+                                claimableChallengesCount = claimableChallengesCount,
                                 onSelectCategory = onSelectStoreCategory,
                                 onPurchaseOrEquipSkin = onPurchaseOrEquipSkin,
                                 onPurchaseOrEquipTrail = onPurchaseOrEquipTrail,
                                 onPurchaseOrEquipEye = onPurchaseOrEquipEye,
                                 onDismissValidationFeedback = onDismissStoreValidationFeedback,
+                                onDismissPurchaseSuccess = onDismissStorePurchaseSuccess,
+                                onOpenChallenges = { onSelectSection(HubSection.CHALLENGES) },
                             )
 
                             HubSection.CHALLENGES -> ChallengesSection(
@@ -485,7 +489,6 @@ private fun PlayHubSection(
     secondaryAccent: Color,
     wavePhase: Float,
     glowPulse: Float,
-    onSelectSkin: (SnakeSkin) -> Unit,
     onOpenCustomize: () -> Unit,
     onOpenRecord: () -> Unit,
     onStartGame: () -> Unit,
@@ -493,7 +496,6 @@ private fun PlayHubSection(
     val isWhiteHub = LocalIsWhiteHub.current
     val readableAccent = accentColor.forHubText(isWhiteHub)
     val equippedSkin = progress.equippedSkin
-    val ownedSkins = SnakeSkins.all.filter { it.id in progress.unlockedSkinIds }
 
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
         val minHeight = maxHeight
@@ -701,67 +703,13 @@ private fun PlayHubSection(
                     }
                 }
 
-                Spacer(modifier = Modifier.height(14.dp))
+                Spacer(modifier = Modifier.height(16.dp))
 
-                // Quick Owned Skin Selector + Glowing Gradient Play CTA
+                // Glowing Gradient Play CTA
                 Column(
                     horizontalAlignment = Alignment.CenterHorizontally,
                     modifier = Modifier.fillMaxWidth(),
                 ) {
-                    Text(
-                        text = stringResource(R.string.lobby_choose_skin),
-                        style = MaterialTheme.typography.titleMedium,
-                        color = MaterialTheme.colorScheme.onBackground,
-                    )
-                    Spacer(modifier = Modifier.height(10.dp))
-
-                    Row(
-                        horizontalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterHorizontally),
-                        verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .horizontalScroll(rememberScrollState())
-                            .padding(vertical = 4.dp),
-                    ) {
-                        ownedSkins.forEach { skin ->
-                            val isSelected = skin.id == equippedSkin.id
-                            val swatchScale by animateFloatAsState(
-                                targetValue = if (isSelected) 1.12f else 0.96f,
-                                animationSpec = spring(),
-                                label = "hub_skin_scale_${skin.id}",
-                            )
-                            val selectedBorderColor = if (isWhiteHub) CyberWhiteTextPrimary else Color.White
-                            Box(
-                                contentAlignment = Alignment.Center,
-                                modifier = Modifier
-                                    .minimumInteractiveComponentSize()
-                                    .size(48.dp)
-                                    .scale(swatchScale)
-                                    .clip(CircleShape)
-                                    .background(
-                                        Brush.linearGradient(listOf(skin.primaryColor, skin.secondaryColor)),
-                                    )
-                                    .border(
-                                        width = if (isSelected) 2.6.dp else 1.4.dp,
-                                        color = if (isSelected) selectedBorderColor else MaterialTheme.colorScheme.outline,
-                                        shape = CircleShape,
-                                    )
-                                    .clickable { onSelectSkin(skin) }
-                                    .testTag("skin_option_${skin.id}"),
-                            ) {
-                                if (isSelected) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.Check,
-                                        contentDescription = skin.displayName,
-                                        tint = skin.primaryColor.forHubContentOnFill(),
-                                        modifier = Modifier.size(22.dp),
-                                    )
-                                }
-                            }
-                        }
-                    }
-
-                    Spacer(modifier = Modifier.height(18.dp))
 
                     val ctaContentColor = accentColor.forHubContentOnFill()
                     val ctaScale by animateFloatAsState(
@@ -1049,6 +997,7 @@ private fun NeonHubScreenPreview() {
                 isWhiteHubEnabled = true,
             ),
             storeValidationFeedback = null,
+            storePurchaseSuccess = null,
             onSelectSection = {},
             onSelectStoreCategory = {},
             onSelectSkin = {},
@@ -1059,6 +1008,7 @@ private fun NeonHubScreenPreview() {
             onPurchaseOrEquipTrail = {},
             onPurchaseOrEquipEye = {},
             onDismissStoreValidationFeedback = {},
+            onDismissStorePurchaseSuccess = {},
             onClaimChallenge = {},
             onOpenSettings = {},
             onStartGame = {},

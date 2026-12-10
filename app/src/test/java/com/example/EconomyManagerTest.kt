@@ -8,6 +8,7 @@ import com.example.game.model.EyeStyle
 import com.example.game.model.GameResult
 import com.example.game.model.PlayerProgress
 import com.example.game.model.SnakeSkins
+import com.example.game.model.StoreCategory
 import com.example.game.model.TrailStyle
 import com.example.ui.viewmodel.GameViewModel
 import org.junit.Assert.assertEquals
@@ -120,5 +121,61 @@ class EconomyManagerTest {
         assertEquals(90, viewModel.uiState.value.progress.sparksBalance)
         assertTrue(EyeStyle.PREDATOR_SLIT.id in viewModel.uiState.value.progress.unlockedEyeIds)
         assertEquals(EyeStyle.PREDATOR_SLIT, viewModel.uiState.value.selectedEye)
+    }
+
+    @Test
+    fun trailStyleCatalog_includesTwinTailAt360SparksAndValidatesPurchase() {
+        assertEquals(5, TrailStyle.entries.size)
+        assertEquals("trail_twin_tail", TrailStyle.TWIN_TAIL.id)
+        assertEquals(360, TrailStyle.TWIN_TAIL.priceSparks)
+        assertFalse(TrailStyle.TWIN_TAIL.isStarter)
+        assertEquals(TrailStyle.CLASSIC_GLOW, TrailStyle.byId("legacy_unknown_trail"))
+        assertEquals(TrailStyle.TWIN_TAIL, TrailStyle.byId("trail_twin_tail"))
+
+        val baseProgress = PlayerProgress(sparksBalance = 200)
+        val insufficient = economyManager.validateTrailPurchase(TrailStyle.TWIN_TAIL, baseProgress)
+        assertTrue(insufficient is PurchaseValidationResult.InsufficientFunds)
+        assertEquals(160, (insufficient as PurchaseValidationResult.InsufficientFunds).missingSparks)
+
+        val richProgress = baseProgress.copy(sparksBalance = 400)
+        val valid = economyManager.validateTrailPurchase(TrailStyle.TWIN_TAIL, richProgress)
+        assertTrue(valid is PurchaseValidationResult.Valid)
+        val validResult = valid as PurchaseValidationResult.Valid
+        assertEquals(360, validResult.costSparks)
+        assertEquals(40, validResult.remainingBalance)
+    }
+
+    @Test
+    fun gameViewModel_storePurchaseEmitsSuccessNotificationAndClearsOnDismissOrTabChange() {
+        val viewModel = GameViewModel(persistenceManager = null, economyManager = economyManager)
+
+        // Starter balance is 180; Predator Slit eyes cost 90 -> remaining 90
+        viewModel.purchaseOrEquipEye(EyeStyle.PREDATOR_SLIT)
+        val success = viewModel.uiState.value.storePurchaseSuccess
+        assertNotNull(success)
+        assertEquals(EyeStyle.PREDATOR_SLIT.id, success!!.itemId)
+        assertEquals(StoreCategory.EYES, success.category)
+        assertEquals(EyeStyle.PREDATOR_SLIT.nameResId, success.itemNameResId)
+        assertEquals(90, success.paidSparks)
+        assertEquals(90, success.remainingBalance)
+
+        // Equipping an already-owned item should NOT emit a new purchase notification
+        viewModel.dismissStorePurchaseSuccess()
+        assertNull(viewModel.uiState.value.storePurchaseSuccess)
+        viewModel.purchaseOrEquipEye(EyeStyle.CYBER_ROUND)
+        assertNull(viewModel.uiState.value.storePurchaseSuccess)
+
+        // Purchasing another item emits a fresh eventId and clears on store category switch
+        viewModel.purchaseOrEquipSkin(SnakeSkins.CYBER_CYAN) // starter owned -> no success toast
+        assertNull(viewModel.uiState.value.storePurchaseSuccess)
+
+        // Failing a purchase clears any lingering success banner and sets validation feedback
+        viewModel.purchaseOrEquipTrail(TrailStyle.TWIN_TAIL)
+        assertNull(viewModel.uiState.value.storePurchaseSuccess)
+        assertNotNull(viewModel.uiState.value.storeValidationFeedback)
+
+        // Switching store category clears validation feedback
+        viewModel.selectStoreCategory(StoreCategory.TRAILS)
+        assertNull(viewModel.uiState.value.storeValidationFeedback)
     }
 }

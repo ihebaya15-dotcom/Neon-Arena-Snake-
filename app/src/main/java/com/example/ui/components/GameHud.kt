@@ -1,16 +1,25 @@
 package com.example.ui.components
 
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -43,12 +52,18 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.scale
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
@@ -68,6 +83,7 @@ import com.example.game.model.ArenaBoosterType
 import com.example.game.model.ArenaHudSnapshot
 import com.example.game.model.BotMapBlip
 import com.example.game.model.LeaderboardEntry
+import com.example.ui.theme.DangerCrimson
 import com.example.ui.theme.HudBorderStroke
 import com.example.ui.theme.HudGlassSurface
 import com.example.ui.theme.NeonCyan
@@ -79,6 +95,17 @@ import com.example.ui.theme.TextPrimary
 import com.example.ui.theme.TextSecondary
 import com.example.ui.theme.ToxicLime
 import kotlin.math.ceil
+import kotlinx.coroutines.delay
+
+internal fun resolvePlayerRank(snapshot: ArenaHudSnapshot): Int? =
+    snapshot.topThree.firstOrNull { it.isPlayer }?.rank ?: snapshot.playerRankEntry?.rank
+
+internal fun computeRankDelta(previousRank: Int?, currentRank: Int?): Int =
+    if (previousRank != null && currentRank != null && previousRank > 0 && currentRank > 0) {
+        previousRank - currentRank
+    } else {
+        0
+    }
 
 @Composable
 fun GameHud(
@@ -87,6 +114,28 @@ fun GameHud(
     onPauseGame: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val hudTransition = rememberInfiniteTransition(label = "hud_glow_pulse")
+    val glowPulse by hudTransition.animateFloat(
+        initialValue = 0.55f,
+        targetValue = 1.0f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 1350, easing = FastOutSlowInEasing),
+            repeatMode = RepeatMode.Reverse,
+        ),
+        label = "hud_glow_pulse_value",
+    )
+
+    val scoreBorderAlpha by animateFloatAsState(
+        targetValue = if (snapshot.isBoostActive) 0.78f else 0.40f,
+        animationSpec = tween(durationMillis = 240),
+        label = "hud_score_border_alpha",
+    )
+    val scoreBorderColor by animateColorAsState(
+        targetValue = accentColor.copy(alpha = scoreBorderAlpha * glowPulse),
+        animationSpec = tween(durationMillis = 220),
+        label = "hud_score_border_color",
+    )
+
     Column(
         modifier = modifier
             .fillMaxWidth()
@@ -114,7 +163,11 @@ fun GameHud(
                             .size(48.dp)
                             .clip(CircleShape)
                             .background(HudGlassSurface)
-                            .border(1.dp, HudBorderStroke, CircleShape)
+                            .border(
+                                width = 1.dp,
+                                color = accentColor.copy(alpha = 0.28f + 0.22f * glowPulse),
+                                shape = CircleShape,
+                            )
                             .testTag("pause_game_button"),
                     ) {
                         Icon(
@@ -124,14 +177,27 @@ fun GameHud(
                         )
                     }
 
-                    // Compact Score, Length & Eliminations Card sized cleanly for 360dp portrait
+                    // Compact Score, Length & Eliminations Card with boost-responsive pulsing glow
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         modifier = Modifier
                             .clip(RoundedCornerShape(16.dp))
-                            .background(HudGlassSurface)
-                            .border(1.dp, HudBorderStroke, RoundedCornerShape(16.dp))
+                            .background(
+                                Brush.horizontalGradient(
+                                    colors = listOf(
+                                        accentColor.copy(
+                                            alpha = if (snapshot.isBoostActive) 0.16f * glowPulse else 0.08f * glowPulse,
+                                        ),
+                                        HudGlassSurface,
+                                    ),
+                                ),
+                            )
+                            .border(
+                                width = if (snapshot.isBoostActive) 1.4.dp else 1.dp,
+                                color = scoreBorderColor,
+                                shape = RoundedCornerShape(16.dp),
+                            )
                             .padding(horizontal = 10.dp, vertical = 6.dp)
                             .testTag("hud_score_card"),
                     ) {
@@ -168,12 +234,14 @@ fun GameHud(
                     }
                 }
 
-                // Compact Top-3 Leaderboard Card
+                // Compact Top-3 Leaderboard Card with pulsing rank glow & smooth rank transitions
                 if (snapshot.topThree.isNotEmpty()) {
                     LeaderboardCard(
                         topThree = snapshot.topThree,
                         playerRankEntry = snapshot.playerRankEntry,
+                        playerRank = resolvePlayerRank(snapshot),
                         accentColor = accentColor,
+                        glowPulse = glowPulse,
                     )
                 }
             }
@@ -197,7 +265,10 @@ fun GameHud(
                 )
 
                 if (snapshot.activeBoosters.isNotEmpty()) {
-                    ActiveBoostersRow(activeBoosters = snapshot.activeBoosters)
+                    ActiveBoostersRow(
+                        activeBoosters = snapshot.activeBoosters,
+                        glowPulse = glowPulse,
+                    )
                 }
             }
         }
@@ -220,7 +291,11 @@ fun GameHud(
                     modifier = Modifier
                         .clip(RoundedCornerShape(14.dp))
                         .background(HudGlassSurface)
-                        .border(1.dp, NeonCyan.copy(alpha = 0.65f), RoundedCornerShape(14.dp))
+                        .border(
+                            width = 1.dp,
+                            color = NeonCyan.copy(alpha = 0.42f + 0.44f * glowPulse),
+                            shape = RoundedCornerShape(14.dp),
+                        )
                         .padding(horizontal = 12.dp, vertical = 5.dp)
                         .testTag("spawn_shield_badge"),
                 ) {
@@ -253,10 +328,10 @@ fun GameHud(
                         modifier = Modifier
                             .padding(top = 4.dp)
                             .clip(RoundedCornerShape(14.dp))
-                            .background(bannerColor.copy(alpha = if (isLeaderBounty) 0.24f else 0.22f))
+                            .background(bannerColor.copy(alpha = (if (isLeaderBounty) 0.24f else 0.20f) * (0.75f + 0.25f * glowPulse)))
                             .border(
-                                width = if (isLeaderBounty) 1.2.dp else 1.dp,
-                                color = bannerColor.copy(alpha = if (isLeaderBounty) 0.9f else 0.8f),
+                                width = if (isLeaderBounty) 1.3.dp else 1.dp,
+                                color = bannerColor.copy(alpha = (if (isLeaderBounty) 0.62f else 0.54f) + 0.34f * glowPulse),
                                 shape = RoundedCornerShape(14.dp),
                             )
                             .padding(horizontal = 14.dp, vertical = 5.dp)
@@ -295,6 +370,7 @@ fun GameHud(
 @Composable
 private fun ActiveBoostersRow(
     activeBoosters: List<ActiveBoosterState>,
+    glowPulse: Float,
     modifier: Modifier = Modifier,
 ) {
     Row(
@@ -306,7 +382,10 @@ private fun ActiveBoostersRow(
     ) {
         activeBoosters.forEach { state ->
             key(state.type) {
-                ActiveBoosterBadge(state = state)
+                ActiveBoosterBadge(
+                    state = state,
+                    glowPulse = glowPulse,
+                )
             }
         }
     }
@@ -315,6 +394,7 @@ private fun ActiveBoostersRow(
 @Composable
 private fun ActiveBoosterBadge(
     state: ActiveBoosterState,
+    glowPulse: Float,
 ) {
     val boosterColor = state.type.accentColor
     val highlightColor = state.type.glowHighlightColor
@@ -352,8 +432,8 @@ private fun ActiveBoosterBadge(
             .background(
                 Brush.radialGradient(
                     colors = listOf(
-                        highlightColor.copy(alpha = 0.44f),
-                        boosterColor.copy(alpha = 0.30f),
+                        highlightColor.copy(alpha = 0.34f + 0.16f * glowPulse),
+                        boosterColor.copy(alpha = 0.24f + 0.10f * glowPulse),
                     ),
                 ),
             )
@@ -454,53 +534,182 @@ private fun HudMetric(
 private fun LeaderboardCard(
     topThree: List<LeaderboardEntry>,
     playerRankEntry: LeaderboardEntry?,
+    playerRank: Int?,
     accentColor: Color,
+    glowPulse: Float,
 ) {
+    var previousRank by remember { mutableStateOf(playerRank) }
+    var lastDelta by remember { mutableIntStateOf(0) }
+    var flashActive by remember { mutableStateOf(false) }
+
+    LaunchedEffect(playerRank) {
+        val delta = computeRankDelta(previousRank, playerRank)
+        previousRank = playerRank
+        if (delta != 0) {
+            lastDelta = delta
+            flashActive = true
+            delay(850L)
+            flashActive = false
+        }
+    }
+
+    val isPlayerLeader = playerRank == 1
+    val isPlayerTopThree = playerRank != null && playerRank in 1..3
+    val targetBorderColor = when {
+        flashActive && lastDelta > 0 -> ToxicLime
+        flashActive && lastDelta < 0 -> DangerCrimson
+        isPlayerLeader -> SolarGold
+        isPlayerTopThree -> accentColor
+        else -> HudBorderStroke
+    }
+    val animatedCardBorderColor by animateColorAsState(
+        targetValue = targetBorderColor,
+        animationSpec = tween(durationMillis = 280),
+        label = "leaderboard_border_color",
+    )
+    val borderAlpha = when {
+        flashActive -> 0.85f
+        isPlayerLeader -> 0.45f + 0.48f * glowPulse
+        isPlayerTopThree -> 0.32f + 0.34f * glowPulse
+        else -> 0.30f
+    }
+    val rankBadgeScale by animateFloatAsState(
+        targetValue = if (flashActive) 1.18f else 1.0f,
+        animationSpec = spring(
+            dampingRatio = Spring.DampingRatioMediumBouncy,
+            stiffness = Spring.StiffnessMedium,
+        ),
+        label = "leaderboard_rank_badge_scale",
+    )
+
     Column(
         verticalArrangement = Arrangement.spacedBy(2.dp),
         modifier = Modifier
-            .widthIn(min = 136.dp, max = 166.dp)
+            .widthIn(min = 142.dp, max = 174.dp)
+            .animateContentSize(animationSpec = spring(stiffness = Spring.StiffnessMediumLow))
             .clip(RoundedCornerShape(12.dp))
-            .background(HudGlassSurface.copy(alpha = 0.44f))
-            .border(1.dp, HudBorderStroke.copy(alpha = 0.28f), RoundedCornerShape(12.dp))
+            .background(
+                Brush.verticalGradient(
+                    colors = listOf(
+                        (if (isPlayerLeader) SolarGold else accentColor).copy(
+                            alpha = if (isPlayerLeader) 0.14f * glowPulse else if (isPlayerTopThree) 0.08f * glowPulse else 0.0f,
+                        ),
+                        HudGlassSurface.copy(alpha = 0.52f),
+                    ),
+                ),
+            )
+            .border(
+                width = if (flashActive || isPlayerLeader) 1.3.dp else 1.dp,
+                color = animatedCardBorderColor.copy(alpha = borderAlpha),
+                shape = RoundedCornerShape(12.dp),
+            )
             .padding(horizontal = 8.dp, vertical = 5.dp)
             .testTag("leaderboard_card"),
     ) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            modifier = Modifier.fillMaxWidth(),
         ) {
-            Icon(
-                imageVector = Icons.Rounded.EmojiEvents,
-                contentDescription = null,
-                tint = SolarGold,
-                modifier = Modifier.size(12.dp),
-            )
-            Text(
-                text = stringResource(R.string.hud_leaderboard_title),
-                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp, lineHeight = 12.sp),
-                color = TextSecondary,
-            )
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.EmojiEvents,
+                    contentDescription = null,
+                    tint = if (isPlayerLeader) {
+                        SolarGold.copy(alpha = 0.72f + 0.28f * glowPulse)
+                    } else {
+                        SolarGold
+                    },
+                    modifier = Modifier.size(12.dp),
+                )
+                Text(
+                    text = stringResource(R.string.hud_leaderboard_title),
+                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp, lineHeight = 12.sp),
+                    color = TextSecondary,
+                )
+            }
+
+            if (playerRank != null) {
+                val pillTint = when {
+                    flashActive && lastDelta > 0 -> ToxicLime
+                    flashActive && lastDelta < 0 -> DangerCrimson
+                    playerRank == 1 -> SolarGold
+                    playerRank <= 3 -> accentColor
+                    else -> TextSecondary
+                }
+                val animatedPillTint by animateColorAsState(
+                    targetValue = pillTint,
+                    animationSpec = tween(durationMillis = 250),
+                    label = "player_rank_pill_color",
+                )
+                AnimatedContent(
+                    targetState = playerRank,
+                    transitionSpec = {
+                        val improving = targetState < initialState
+                        val enterOffset = { fullHeight: Int -> if (improving) fullHeight / 2 else -fullHeight / 2 }
+                        val exitOffset = { fullHeight: Int -> if (improving) -fullHeight / 2 else fullHeight / 2 }
+                        (slideInVertically(tween(260), initialOffsetY = enterOffset) + fadeIn(tween(220)))
+                            .togetherWith(slideOutVertically(tween(220), targetOffsetY = exitOffset) + fadeOut(tween(180)))
+                    },
+                    label = "player_rank_badge_transition",
+                    modifier = Modifier
+                        .scale(rankBadgeScale)
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(animatedPillTint.copy(alpha = if (playerRank <= 3 || flashActive) 0.22f else 0.12f))
+                        .border(
+                            width = 0.8.dp,
+                            color = animatedPillTint.copy(alpha = if (playerRank <= 3 || flashActive) 0.55f + 0.35f * glowPulse else 0.28f),
+                            shape = RoundedCornerShape(8.dp),
+                        )
+                        .padding(horizontal = 5.dp, vertical = 1.dp)
+                        .testTag("hud_player_rank_badge"),
+                ) { animatedRank ->
+                    Text(
+                        text = "#$animatedRank",
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontSize = 9.sp,
+                            lineHeight = 11.sp,
+                            fontWeight = FontWeight.Bold,
+                        ),
+                        color = animatedPillTint,
+                    )
+                }
+            }
         }
 
         topThree.forEach { entry ->
-            LeaderboardRow(
-                entry = entry,
-                highlightColor = if (entry.isPlayer) accentColor else entry.color,
-            )
+            key(entry.snakeId) {
+                LeaderboardRow(
+                    entry = entry,
+                    highlightColor = if (entry.isPlayer) accentColor else entry.color,
+                    glowPulse = glowPulse,
+                )
+            }
         }
 
-        if (playerRankEntry != null) {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(1.dp)
-                    .background(HudBorderStroke.copy(alpha = 0.28f)),
-            )
-            LeaderboardRow(
-                entry = playerRankEntry,
-                highlightColor = accentColor,
-            )
+        AnimatedVisibility(
+            visible = playerRankEntry != null,
+            enter = fadeIn(tween(220)) + expandVertically(tween(240)),
+            exit = fadeOut(tween(180)) + shrinkVertically(tween(200)),
+        ) {
+            if (playerRankEntry != null) {
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(1.dp)
+                            .background(HudBorderStroke.copy(alpha = 0.28f)),
+                    )
+                    LeaderboardRow(
+                        entry = playerRankEntry,
+                        highlightColor = accentColor,
+                        glowPulse = glowPulse,
+                    )
+                }
+            }
         }
     }
 }
@@ -509,41 +718,93 @@ private fun LeaderboardCard(
 private fun LeaderboardRow(
     entry: LeaderboardEntry,
     highlightColor: Color,
+    glowPulse: Float,
 ) {
+    var previousEntryRank by remember(entry.snakeId) { mutableIntStateOf(entry.rank) }
+    var rowPulseActive by remember(entry.snakeId) { mutableStateOf(false) }
+
+    LaunchedEffect(entry.rank) {
+        if (entry.rank != previousEntryRank) {
+            previousEntryRank = entry.rank
+            rowPulseActive = true
+            delay(650L)
+            rowPulseActive = false
+        }
+    }
+
+    val animatedHighlight by animateColorAsState(
+        targetValue = highlightColor,
+        animationSpec = tween(durationMillis = 240),
+        label = "lb_row_highlight_${entry.snakeId}",
+    )
+    val rowBgAlpha by animateFloatAsState(
+        targetValue = when {
+            rowPulseActive && entry.isPlayer -> 0.24f
+            entry.isPlayer -> 0.12f * (0.7f + 0.3f * glowPulse)
+            rowPulseActive -> 0.14f
+            entry.rank == 1 -> 0.07f * glowPulse
+            else -> 0f
+        },
+        animationSpec = tween(durationMillis = 260),
+        label = "lb_row_bg_${entry.snakeId}",
+    )
+
     Row(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween,
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(6.dp))
+            .background(
+                (if (entry.rank == 1 && !entry.isPlayer) SolarGold else animatedHighlight).copy(alpha = rowBgAlpha),
+            )
+            .padding(horizontal = 3.dp, vertical = 1.dp),
     ) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(4.dp),
             modifier = Modifier.weight(1f),
         ) {
-            Text(
-                text = "#${entry.rank}",
-                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp, lineHeight = 13.sp),
-                color = if (entry.rank == 1) SolarGold else TextSecondary,
-            )
+            AnimatedContent(
+                targetState = entry.rank,
+                transitionSpec = {
+                    val improving = targetState < initialState
+                    val enterOffset = { fullHeight: Int -> if (improving) fullHeight / 2 else -fullHeight / 2 }
+                    val exitOffset = { fullHeight: Int -> if (improving) -fullHeight / 2 else fullHeight / 2 }
+                    (slideInVertically(tween(240), initialOffsetY = enterOffset) + fadeIn(tween(200)))
+                        .togetherWith(slideOutVertically(tween(200), targetOffsetY = exitOffset) + fadeOut(tween(160)))
+                },
+                label = "lb_row_rank_${entry.snakeId}",
+            ) { rank ->
+                Text(
+                    text = "#$rank",
+                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp, lineHeight = 13.sp),
+                    color = if (rank == 1) SolarGold else TextSecondary,
+                )
+            }
             Box(
                 modifier = Modifier
-                    .size(6.dp)
+                    .size(if (entry.rank == 1) 7.dp else 6.dp)
                     .clip(CircleShape)
-                    .background(highlightColor),
+                    .background(
+                        animatedHighlight.copy(
+                            alpha = if (entry.rank == 1 || entry.isPlayer) 0.72f + 0.28f * glowPulse else 0.92f,
+                        ),
+                    ),
             )
             Text(
                 text = if (entry.isPlayer) stringResource(R.string.hud_player_label) else entry.displayName,
                 style = MaterialTheme.typography.bodyMedium.copy(fontSize = 11.sp, lineHeight = 13.sp),
-                color = if (entry.isPlayer) highlightColor else TextPrimary,
+                color = if (entry.isPlayer) animatedHighlight else TextPrimary,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
         }
         Spacer(modifier = Modifier.width(5.dp))
         Text(
-            text = entry.score.toString(),
+            text = entry.length.toString(),
             style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp, lineHeight = 13.sp),
-            color = if (entry.isPlayer) highlightColor else TextSecondary,
+            color = if (entry.isPlayer) animatedHighlight else TextSecondary,
         )
     }
 }
@@ -559,9 +820,9 @@ private fun GameHudPreview() {
                     length = 42,
                     eliminationsCount = 3,
                     topThree = listOf(
-                        LeaderboardEntry("1", "APEX-9", 2150, 1, PlasmaMagenta, false),
-                        LeaderboardEntry("2", "أنت", 1480, 2, NeonCyan, true),
-                        LeaderboardEntry("3", "VIPER-X", 1120, 3, ToxicLime, false),
+                        LeaderboardEntry("1", "APEX-9", 2150, 1, PlasmaMagenta, false, length = 86),
+                        LeaderboardEntry("2", "أنت", 1480, 2, NeonCyan, true, length = 42),
+                        LeaderboardEntry("3", "VIPER-X", 1120, 3, ToxicLime, false, length = 35),
                     ),
                     botBlips = listOf(
                         BotMapBlip(0.25f, 0.30f, PlasmaMagenta, true),

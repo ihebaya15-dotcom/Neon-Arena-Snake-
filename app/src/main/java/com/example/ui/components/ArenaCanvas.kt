@@ -360,6 +360,7 @@ fun ArenaCanvas(
         }
     }
     val reusablePath = remember { Path() }
+    val snakeRibbonBuffer = remember { SnakeRibbonBuffer(initialCapacity = 128) }
     val backdropCache = remember { BackdropBrushCache() }
     val boostSpeedLineState = remember { BoostSpeedLineState() }
     val wallGlowCache = remember { WallGlowBrushCache() }
@@ -472,6 +473,7 @@ fun ArenaCanvas(
                         worldTime = engine.worldTimeSeconds,
                         labelPaint = labelPaint,
                         reusablePath = reusablePath,
+                        ribbonBuffer = snakeRibbonBuffer,
                     )
                 }
             }
@@ -1097,6 +1099,7 @@ private fun DrawScope.drawSnake(
     worldTime: Float,
     labelPaint: Paint,
     reusablePath: Path,
+    ribbonBuffer: SnakeRibbonBuffer,
 ) {
     val segments = snake.segments
     if (segments.isEmpty()) return
@@ -1106,70 +1109,66 @@ private fun DrawScope.drawSnake(
     val shieldAlpha = if (isShielded) 0.55f + 0.25f * sin(worldTime * 14f) else 1f
     val segCullPad = snake.bodyRadius * 2.5f
 
-    // Back-to-front segment rendering with viewport culling
-    for (i in segments.lastIndex downTo 1) {
+    // Determine contiguous visible segment span (+2 anchor segments) so off-screen edges never cut the ribbon
+    var minVisIdx = segments.size
+    var maxVisIdx = -1
+    for (i in segments.indices) {
         val seg = segments[i]
-        if (!isCircleInView(seg.x, seg.y, segCullPad, viewLeft, viewRight, viewTop, viewBottom)) {
-            continue
+        if (isCircleInView(seg.x, seg.y, segCullPad, viewLeft, viewRight, viewTop, viewBottom)) {
+            if (i < minVisIdx) minVisIdx = i
+            if (i > maxVisIdx) maxVisIdx = i
         }
-        val center = Offset(seg.x, seg.y)
-
-        val tailProgress = (segments.lastIndex - i).coerceAtMost(5) / 5f
-        val taper = 0.56f + 0.44f * tailProgress
-        val radius = snake.bodyRadius * taper
-
-        val isBand = (i % 3 == 0)
-        val ringColor = if (isBand) skin.secondaryColor else skin.primaryColor
-
-        drawSnakeTrailSegment(
-            center = center,
-            radius = radius,
-            segmentIndex = i,
-            totalSegments = segments.size,
-            skin = skin,
-            trailStyle = snake.trailStyle,
-            isBoosting = snake.isBoosting,
-            worldTime = worldTime,
-            shieldAlpha = shieldAlpha,
-        )
-        drawCircle(
-            color = ringColor.copy(alpha = shieldAlpha),
-            radius = radius,
-            center = center,
-        )
-        drawCircle(
-            color = skin.coreColor.copy(alpha = (if (snake.isBoosting) 0.72f else 0.40f) * shieldAlpha),
-            radius = radius * 0.46f,
-            center = center,
-        )
     }
 
-    // Snake Head (culled when head & its aura/nameplate are completely off-screen)
     val headR = snake.headRadius
     val headCullPad = headR * 2.5f +
         if (snake.isPlayer && snake.isMagnetBoosterActive) ArenaConfig.MAGNET_BOOSTER_RADIUS else 0f
-    if (!isCircleInView(snake.headX, snake.headY, headCullPad, viewLeft, viewRight, viewTop, viewBottom)) {
+    val drawHead = isCircleInView(snake.headX, snake.headY, headCullPad, viewLeft, viewRight, viewTop, viewBottom)
+
+    val startIdx = if (maxVisIdx >= minVisIdx) (minVisIdx - 2).coerceAtLeast(0) else 0
+    val endIdx = when {
+        maxVisIdx >= minVisIdx -> (maxVisIdx + 2).coerceAtMost(segments.lastIndex)
+        drawHead && segments.size >= 2 -> segments.lastIndex.coerceAtMost(4)
+        else -> -1
+    }
+    if (endIdx > startIdx) {
+        ribbonBuffer.loadFromArenaSegments(
+            segments = segments,
+            startIndex = startIdx,
+            endIndex = endIdx,
+            bodyRadius = snake.bodyRadius,
+            headX = snake.headX,
+            headY = snake.headY,
+        )
+    } else {
+        ribbonBuffer.pointCount = 0
+    }
+
+    if (ribbonBuffer.pointCount < 2 && !drawHead) {
         return
     }
 
     val headCenter = Offset(snake.headX, snake.headY)
     val angle = snake.angleRadians
 
-    drawCircle(
-        color = skin.glowColor.copy(alpha = (if (snake.isBoosting) 0.42f else 0.25f) * shieldAlpha),
-        radius = headR * 1.95f,
-        center = headCenter,
+    drawOrganicSnake(
+        buffer = ribbonBuffer,
+        skin = skin,
+        trailStyle = snake.trailStyle,
+        eyeStyle = snake.eyeStyle,
+        isBoosting = snake.isBoosting,
+        worldTime = worldTime,
+        shieldAlpha = shieldAlpha,
+        startSegmentIndex = startIdx,
+        totalSegments = segments.size,
+        isTailTipIncluded = (endIdx == segments.lastIndex),
+        drawHead = drawHead,
+        headCenter = headCenter,
+        headRadius = headR,
+        headAngleRadians = angle,
     )
-    drawCircle(
-        color = skin.primaryColor.copy(alpha = shieldAlpha),
-        radius = headR,
-        center = headCenter,
-    )
-    drawCircle(
-        color = skin.coreColor.copy(alpha = 0.55f * shieldAlpha),
-        radius = headR * 0.62f,
-        center = headCenter,
-    )
+
+    if (!drawHead) return
 
     // Active Magnet booster field aura around player head
     if (snake.isPlayer && snake.isMagnetBoosterActive) {
@@ -1203,15 +1202,6 @@ private fun DrawScope.drawSnake(
             ),
         )
     }
-
-    drawSnakeEyes(
-        headCenter = headCenter,
-        headRadius = headR,
-        angleRadians = angle,
-        eyeStyle = snake.eyeStyle,
-        skin = skin,
-        reusableVisorPath = reusablePath,
-    )
 
     // #1 Leader Crown above head (reusing Path)
     if (snake.isLeader) {

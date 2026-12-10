@@ -652,7 +652,7 @@ class ArenaEngine(
                 sortedLeaderboardBuffer.add(s)
             }
         }
-        sortedLeaderboardBuffer.sortByDescending { it.score }
+        sortedLeaderboardBuffer.sortWith(LEADERBOARD_COMPARATOR)
 
         val leader = sortedLeaderboardBuffer.firstOrNull()
         if (leader != null) {
@@ -680,6 +680,7 @@ class ArenaEngine(
                         rank = rank,
                         color = snake.skin.primaryColor,
                         isPlayer = true,
+                        length = snake.segments.size,
                     )
                 }
             } else {
@@ -702,6 +703,7 @@ class ArenaEngine(
                         rank = rank,
                         color = snake.skin.primaryColor,
                         isPlayer = snake.isPlayer,
+                        length = snake.segments.size,
                     ),
                 )
             }
@@ -720,7 +722,7 @@ class ArenaEngine(
     ): GameResult {
         return GameResult(
             finalScore = player.score,
-            peakLength = peakLength,
+            peakLength = maxOf(peakLength, player.segments.size),
             survivedSeconds = elapsedPlaySeconds.toInt(),
             foodEaten = player.foodEatenCount,
             eliminationsCount = player.eliminationsCount,
@@ -1119,6 +1121,9 @@ class ArenaEngine(
 
     companion object {
         const val PLAYER_ID = "local_player"
+
+        private val LEADERBOARD_COMPARATOR =
+            compareByDescending<SnakeEntity> { it.segments.size }.thenByDescending { it.score }
 
         internal fun wallPulseIntervalForDistance(nearestWallDist: Float): Float {
             val threshold = ArenaConfig.WALL_WARNING_DISTANCE

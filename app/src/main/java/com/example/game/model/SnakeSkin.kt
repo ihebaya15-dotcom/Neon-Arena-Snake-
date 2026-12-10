@@ -1,8 +1,9 @@
 package com.example.game.model
 
 import androidx.compose.ui.graphics.Color
-import com.example.ui.theme.DangerCrimson
-import com.example.ui.theme.NeonBlue
+import com.example.ui.theme.ArcticCobalt
+import com.example.ui.theme.CrimsonRuby
+import com.example.ui.theme.EmeraldJade
 import com.example.ui.theme.NeonCyan
 import com.example.ui.theme.PlasmaMagenta
 import com.example.ui.theme.SolarGold
@@ -25,9 +26,9 @@ object SnakeSkins {
         id = "cyber_cyan",
         displayName = "سيان سيبراني",
         primaryColor = NeonCyan,
-        secondaryColor = Color(0xFF0099FF),
-        coreColor = Color(0xFFE0FFFF),
-        glowColor = Color(0xFF00F5D4),
+        secondaryColor = Color(0xFF00D4FF),
+        coreColor = Color(0xFF7CFFEE),
+        glowColor = Color(0xFF00E5C3),
         priceSparks = 0,
         isStarter = true,
     )
@@ -36,9 +37,9 @@ object SnakeSkins {
         id = "plasma_magenta",
         displayName = "ماجنتا بلازمي",
         primaryColor = PlasmaMagenta,
-        secondaryColor = Color(0xFFFF6B9D),
-        coreColor = Color(0xFFFFE6F1),
-        glowColor = Color(0xFFFF2A85),
+        secondaryColor = Color(0xFFD946EF),
+        coreColor = Color(0xFFFF85C2),
+        glowColor = Color(0xFFFF1F7A),
         priceSparks = 120,
     )
 
@@ -46,9 +47,9 @@ object SnakeSkins {
         id = "toxic_lime",
         displayName = "نيون أخضر",
         primaryColor = ToxicLime,
-        secondaryColor = Color(0xFF00E676),
-        coreColor = Color(0xFFF3FFE0),
-        glowColor = Color(0xFFB5FF00),
+        secondaryColor = Color(0xFFE2FF32),
+        coreColor = Color(0xFFE6FF75),
+        glowColor = Color(0xFFA8F000),
         priceSparks = 160,
     )
 
@@ -56,9 +57,9 @@ object SnakeSkins {
         id = "solar_gold",
         displayName = "ذهبي شمسي",
         primaryColor = SolarGold,
-        secondaryColor = Color(0xFFFF5E00),
-        coreColor = Color(0xFFFFF8E1),
-        glowColor = Color(0xFFFFB800),
+        secondaryColor = Color(0xFFFFE047),
+        coreColor = Color(0xFFFFF08A),
+        glowColor = Color(0xFFFFA800),
         priceSparks = 220,
     )
 
@@ -66,39 +67,39 @@ object SnakeSkins {
         id = "ultraviolet",
         displayName = "بنفسجي فائق",
         primaryColor = UltravioletPulse,
-        secondaryColor = Color(0xFF536DFE),
-        coreColor = Color(0xFFF3E8FF),
-        glowColor = Color(0xFF9B5DE5),
+        secondaryColor = Color(0xFFC084FC),
+        coreColor = Color(0xFFD8B4FE),
+        glowColor = Color(0xFF8B46E5),
         priceSparks = 260,
     )
 
     val CRIMSON_OVERDRIVE = SnakeSkin(
         id = "crimson_overdrive",
         displayName = "قرمزي فائق",
-        primaryColor = DangerCrimson,
-        secondaryColor = Color(0xFFFF6E40),
-        coreColor = Color(0xFFFFEBEE),
-        glowColor = Color(0xFFFF2A6D),
+        primaryColor = CrimsonRuby,
+        secondaryColor = Color(0xFFFF5277),
+        coreColor = Color(0xFFFF8FA3),
+        glowColor = Color(0xFFFF1E4A),
         priceSparks = 320,
     )
 
     val ARCTIC_PRISM = SnakeSkin(
         id = "arctic_prism",
         displayName = "منشور قطبي",
-        primaryColor = NeonBlue,
-        secondaryColor = Color(0xFF80D8FF),
-        coreColor = Color(0xFFFFFFFF),
-        glowColor = Color(0xFF00C2FF),
+        primaryColor = ArcticCobalt,
+        secondaryColor = Color(0xFF60A5FA),
+        coreColor = Color(0xFF93C5FD),
+        glowColor = Color(0xFF2563EB),
         priceSparks = 380,
     )
 
     val EMERALD_MATRIX = SnakeSkin(
         id = "emerald_matrix",
         displayName = "مصفوفة زمردية",
-        primaryColor = Color(0xFF00E676),
-        secondaryColor = NeonCyan,
-        coreColor = Color(0xFFE8FFF3),
-        glowColor = Color(0xFF00E676),
+        primaryColor = EmeraldJade,
+        secondaryColor = Color(0xFF10B981),
+        coreColor = Color(0xFF6EE7B7),
+        glowColor = Color(0xFF00B84D),
         priceSparks = 450,
     )
 

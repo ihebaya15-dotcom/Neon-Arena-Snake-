@@ -31,14 +31,17 @@ import com.example.game.model.SparksEconomy
 import com.example.game.model.TrailStyle
 import com.example.game.model.UiAccentPreset
 import com.example.game.model.Vec2
+import androidx.compose.ui.graphics.luminance
 import com.example.ui.components.computePreviewSnakePositions
 import com.example.ui.components.isCircleInView
+import com.example.ui.theme.forHubText
 import com.example.ui.viewmodel.GameViewModel
 import kotlin.math.atan2
 import kotlin.math.cos
 import kotlin.math.hypot
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
@@ -2498,5 +2501,303 @@ class ArenaEngineTest {
             "Top-3 player at 960u should fall inside extended MEDIUM hunter intercept sense range (vectorX=${top3Input.vectorX})",
             top3Input.vectorX > 0.7f,
         )
+    }
+
+    @Test
+    fun leaderboardAndCrown_rankBySegmentLengthOverHigherScore() {
+        val engine = ArenaEngine(foodSpawner = com.example.game.engine.FoodSpawner(kotlin.random.Random(55)))
+        engine.startNewGame(SnakeSkins.CYBER_CYAN, currentBestScore = 0, spawnBots = false)
+        val player = engine.playerSnake!!
+        player.score = 2500
+
+        val longestBot = SnakeEntity(
+            id = "bot_longest",
+            displayName = "TITAN",
+            isPlayer = false,
+            skin = SnakeSkins.PLASMA_MAGENTA,
+            headX = 1800f,
+            headY = 1800f,
+            angleRadians = 0f,
+            currentSpeed = ArenaConfig.BASE_SPEED,
+            targetLength = 42f,
+            score = 150,
+            foodEatenCount = 0,
+            segments = MutableList(42) { idx -> Vec2(1800f - idx * ArenaConfig.SEGMENT_SPACING, 1800f) },
+        )
+        val midBot = SnakeEntity(
+            id = "bot_mid",
+            displayName = "VIPER",
+            isPlayer = false,
+            skin = SnakeSkins.TOXIC_LIME,
+            headX = 5200f,
+            headY = 1800f,
+            angleRadians = 0f,
+            currentSpeed = ArenaConfig.BASE_SPEED,
+            targetLength = 30f,
+            score = 800,
+            foodEatenCount = 0,
+            segments = MutableList(30) { idx -> Vec2(5200f - idx * ArenaConfig.SEGMENT_SPACING, 1800f) },
+        )
+        val idleController = object : SnakeController {
+            override fun sampleInput(
+                snake: SnakeEntity,
+                world: com.example.game.engine.ArenaWorldView,
+                dtSeconds: Float,
+            ): ControlInput = ControlInput(1f, 0f, false)
+        }
+        engine.registerSnake(longestBot, idleController)
+        engine.registerSnake(midBot, idleController)
+
+        repeat(6) { engine.step(0.03f) }
+
+        val hud = engine.buildHudSnapshot()
+        assertTrue("Longest snake must wear the #1 crown despite lower score", longestBot.isLeader)
+        assertFalse(midBot.isLeader)
+        assertFalse("Higher-score shorter player must not hold crown", player.isLeader)
+        assertEquals(3, engine.playerRank)
+        assertEquals(listOf("bot_longest", "bot_mid", ArenaEngine.PLAYER_ID), hud.topThree.map { it.snakeId })
+        assertEquals(
+            listOf(longestBot.segments.size, midBot.segments.size, player.segments.size),
+            hud.topThree.map { it.length },
+        )
+        assertTrue("Player score must remain preserved for match scoring and Sparks", hud.score >= 2500)
+    }
+
+    @Test
+    fun leaderCrown_transfersWhenCurrentLeaderDrainsLengthViaBoost() {
+        val engine = ArenaEngine(foodSpawner = com.example.game.engine.FoodSpawner(kotlin.random.Random(77)))
+        engine.startNewGame(SnakeSkins.CYBER_CYAN, currentBestScore = 0, spawnBots = false)
+        val player = engine.playerSnake!!
+        player.score = 1200
+        player.targetLength = 36f
+        val startX = player.headX
+        val startY = player.headY
+        player.segments.clear()
+        repeat(36) { idx ->
+            player.segments.add(Vec2(startX, startY + idx * ArenaConfig.SEGMENT_SPACING))
+        }
+        player.pathHistory.clear()
+        val totalPathDist = 40f * ArenaConfig.SEGMENT_SPACING
+        val samples = (totalPathDist / ArenaConfig.PATH_SAMPLE_STEP).toInt()
+        for (s in 0..samples) {
+            val d = (samples - s) * ArenaConfig.PATH_SAMPLE_STEP
+            player.pathHistory.pushNewest(startX, startY + d)
+        }
+
+        val rivalBot = SnakeEntity(
+            id = "bot_rival",
+            displayName = "APEX",
+            isPlayer = false,
+            skin = SnakeSkins.SOLAR_GOLD,
+            headX = 1800f,
+            headY = 5200f,
+            angleRadians = 0f,
+            currentSpeed = ArenaConfig.BASE_SPEED,
+            targetLength = 30f,
+            score = 300,
+            foodEatenCount = 0,
+            segments = MutableList(30) { idx -> Vec2(1800f - idx * ArenaConfig.SEGMENT_SPACING, 5200f) },
+        )
+        engine.registerSnake(
+            rivalBot,
+            object : SnakeController {
+                override fun sampleInput(
+                    snake: SnakeEntity,
+                    world: com.example.game.engine.ArenaWorldView,
+                    dtSeconds: Float,
+                ): ControlInput = ControlInput(1f, 0f, false)
+            },
+        )
+
+        // Initially player is longer (36 > 30) and wears the #1 crown
+        repeat(6) { engine.step(0.03f) }
+        assertTrue(player.isLeader)
+        assertFalse(rivalBot.isLeader)
+        assertEquals(1, engine.playerRank)
+
+        // Boost drains player's segments below rivalBot's 30 segments
+        engine.setPlayerBoostHeld(true)
+        repeat(60) {
+            if (it % 6 == 0) {
+                (engine.foodOrbs as MutableList<FoodOrb>).clear()
+                engine.spatialGrid.rebuildFoodGrid(engine.foodOrbs)
+            }
+            engine.step(0.03f)
+        }
+
+        assertTrue(
+            "Player should shrink below rivalBot length (player=${player.segments.size}, rival=${rivalBot.segments.size})",
+            player.segments.size < rivalBot.segments.size,
+        )
+        val hudAfterDrain = engine.buildHudSnapshot()
+        assertFalse("Player must lose #1 crown after boosting shorter than rival", player.isLeader)
+        assertTrue("Rival snake must claim #1 crown as longest snake", rivalBot.isLeader)
+        assertEquals(2, engine.playerRank)
+        assertEquals("bot_rival", hudAfterDrain.topThree.first().snakeId)
+        assertTrue(hudAfterDrain.topThree[1].isPlayer)
+
+        // End round on boundary -> GameResult must report the peak length (36) even after boost shrinkage
+        player.headX = ArenaConfig.ARENA_WIDTH - 2f
+        player.angleRadians = 0f
+        val endOutcome = engine.step(0.03f)
+        assertTrue(endOutcome is EngineStepOutcome.Ended)
+        val result = (endOutcome as EngineStepOutcome.Ended).result
+        assertEquals(36, result.peakLength)
+        assertEquals(player.score, result.finalScore)
+        assertEquals(player.eliminationsCount, result.eliminationsCount)
+    }
+
+    @Test
+    fun organicSnakeRibbon_keepsUniformBodyWithSmoothTailTaperAndReusesBuffer() {
+        // 1. Main body stays strictly uniform (1.0f) while final 6 segments taper smoothly to tip
+        for (distFromTail in 6..40) {
+            assertEquals(1.0f, com.example.ui.components.computeBodyRadiusMultiplier(distFromTail), 0.0001f)
+        }
+        val tailFactors = (0..5).map { com.example.ui.components.computeBodyRadiusMultiplier(it) }
+        for (i in 0 until tailFactors.lastIndex) {
+            assertTrue("Tail taper must increase strictly from tip toward body", tailFactors[i] < tailFactors[i + 1])
+        }
+        assertTrue(tailFactors.first() in 0.10f..0.20f)
+        assertTrue(tailFactors.last() in 0.90f..0.99f)
+
+        // 2. Arena segment loader populates finite unit normals and reuses backing arrays
+        val buffer = com.example.ui.components.SnakeRibbonBuffer(initialCapacity = 32)
+        val initialBackingArray = buffer.xs
+        val segs = List(20) { idx -> Vec2(1000f - idx * 13.5f, 1200f + idx * 1.5f) }
+        buffer.loadFromArenaSegments(
+            segments = segs,
+            startIndex = 0,
+            endIndex = segs.lastIndex,
+            bodyRadius = 14.5f,
+            headX = 1000f,
+            headY = 1200f,
+        )
+        assertEquals(20, buffer.pointCount)
+        assertSame("Ribbon backing array should be reused without reallocation", initialBackingArray, buffer.xs)
+        assertEquals(14.5f, buffer.radii[0], 0.001f)
+        assertEquals(14.5f, buffer.radii[13], 0.001f)
+        assertTrue(buffer.radii[19] < buffer.radii[15])
+        for (i in 0 until buffer.pointCount) {
+            val normLen = hypot(buffer.normX[i], buffer.normY[i])
+            assertEquals(1.0f, normLen, 0.01f)
+        }
+
+        // 3. Preview wave loader aligns head-to-tail smoothly into the same buffer
+        buffer.loadFromPreviewWave(width = 360f, height = 140f, wavePhase = 0.8f, bodyRadius = 13.5f)
+        assertEquals(18, buffer.pointCount)
+        assertTrue("Head should be near left side of preview while tail trails right", buffer.xs[0] < buffer.xs[17])
+        assertEquals(13.5f, buffer.radii[0], 0.001f)
+        assertTrue(buffer.radii[17] < buffer.radii[12])
+    }
+
+    @Test
+    fun storeSkinPreviewAndPalette_keepsDistinctColorsHighWhiteHubContrastAndBoundedWave() {
+        // 1. All 8 skins preserve IDs/prices and distinct chromatic identities
+        assertEquals(8, SnakeSkins.all.size)
+        assertEquals(8, SnakeSkins.all.map { it.primaryColor }.toSet().size)
+        assertNotEquals(SnakeSkins.TOXIC_LIME.secondaryColor, SnakeSkins.EMERALD_MATRIX.primaryColor)
+        assertNotEquals(SnakeSkins.CYBER_CYAN.glowColor, SnakeSkins.ARCTIC_PRISM.glowColor)
+
+        // 2. Cyber-White Hub adaptive text/border contrast cleanly darkens ultra-bright skins while preserving dark mode
+        val limeWhiteHub = SnakeSkins.TOXIC_LIME.primaryColor.forHubText(isWhiteHub = true)
+        val goldWhiteHub = SnakeSkins.SOLAR_GOLD.primaryColor.forHubText(isWhiteHub = true)
+        assertEquals(SnakeSkins.TOXIC_LIME.primaryColor, SnakeSkins.TOXIC_LIME.primaryColor.forHubText(isWhiteHub = false))
+        assertTrue("TOXIC_LIME on white hub must darken for clear legibility (lum=${limeWhiteHub.luminance()})", limeWhiteHub.luminance() < 0.25f)
+        assertTrue("SOLAR_GOLD on white hub must darken for clear legibility (lum=${goldWhiteHub.luminance()})", goldWhiteHub.luminance() < 0.25f)
+
+        // 3. Store compact static wave keeps amplitude bounded inside 76.dp card for full glow clearance
+        val buffer = com.example.ui.components.SnakeRibbonBuffer(initialCapacity = 32)
+        val cardHeightPx = 152f // ~76.dp @ 2x density
+        buffer.loadFromPreviewWave(
+            width = 300f,
+            height = cardHeightPx,
+            wavePhase = 0.85f,
+            bodyRadius = 19f,
+            segmentCount = 16,
+            amplitudeFraction = 0.13f,
+            headXFraction = 0.23f,
+            tailXFraction = 0.85f,
+        )
+        assertEquals(16, buffer.pointCount)
+        assertTrue("Store skin preview head must face left", buffer.xs[0] < buffer.xs[15])
+        val maxExcursion = (0 until buffer.pointCount).maxOf { kotlin.math.abs(buffer.ys[it] - cardHeightPx * 0.5f) }
+        assertTrue(
+            "Bounded store card amplitude must stay within 13% of card height (excursion=$maxExcursion)",
+            maxExcursion <= cardHeightPx * 0.131f,
+        )
+    }
+
+    @Test
+    fun hudRankHelpers_resolveTopThreeAndOutsideRankAndComputeDeltaDirection() {
+        val topThreeSnapshot = com.example.game.model.ArenaHudSnapshot(
+            topThree = listOf(
+                com.example.game.model.LeaderboardEntry("bot_1", "APEX", 900, 1, com.example.ui.theme.SolarGold, false, length = 50),
+                com.example.game.model.LeaderboardEntry("player", "أنت", 700, 2, com.example.ui.theme.NeonCyan, true, length = 34),
+                com.example.game.model.LeaderboardEntry("bot_2", "VIPER", 500, 3, com.example.ui.theme.ToxicLime, false, length = 28),
+            ),
+            playerRankEntry = null,
+        )
+        assertEquals(2, com.example.ui.components.resolvePlayerRank(topThreeSnapshot))
+
+        val outsideTopThreeSnapshot = com.example.game.model.ArenaHudSnapshot(
+            topThree = listOf(
+                com.example.game.model.LeaderboardEntry("bot_1", "APEX", 900, 1, com.example.ui.theme.SolarGold, false, length = 50),
+                com.example.game.model.LeaderboardEntry("bot_2", "VIPER", 500, 2, com.example.ui.theme.ToxicLime, false, length = 34),
+                com.example.game.model.LeaderboardEntry("bot_3", "NOVA", 400, 3, com.example.ui.theme.PlasmaMagenta, false, length = 28),
+            ),
+            playerRankEntry = com.example.game.model.LeaderboardEntry("player", "أنت", 300, 5, com.example.ui.theme.NeonCyan, true, length = 22),
+        )
+        assertEquals(5, com.example.ui.components.resolvePlayerRank(outsideTopThreeSnapshot))
+        assertEquals(null, com.example.ui.components.resolvePlayerRank(com.example.game.model.ArenaHudSnapshot()))
+
+        // Climbing up (#5 -> #2) produces positive delta; dropping (#1 -> #3) produces negative delta
+        assertEquals(3, com.example.ui.components.computeRankDelta(previousRank = 5, currentRank = 2))
+        assertEquals(-2, com.example.ui.components.computeRankDelta(previousRank = 1, currentRank = 3))
+        assertEquals(0, com.example.ui.components.computeRankDelta(previousRank = 2, currentRank = 2))
+        assertEquals(0, com.example.ui.components.computeRankDelta(previousRank = null, currentRank = 2))
+    }
+
+    @Test
+    fun twinTailGeometryAndStoreTrailPreview_bifurcatesCleanlyAndStaysBounded() {
+        // 1. Catalog expanded cleanly to 17 total items (8 skins + 5 trails + 4 eyes)
+        assertEquals(17, PlayerProgress().totalCatalogItemsCount)
+
+        // 2. Twin-tail splits last ~23% of snake segments visually without changing physical segments
+        val fullSplit = com.example.ui.components.computeTwinTailSplitIndex(totalSegments = 40, isTrailCardPreview = false)
+        assertTrue("Full snake twin split should cover rear ~20-25% (splitIdx=$fullSplit)", fullSplit in 30..32)
+
+        val cardSplit = com.example.ui.components.computeTwinTailSplitIndex(totalSegments = 22, isTrailCardPreview = true)
+        assertTrue("Store card twin split should sit near center (splitIdx=$cardSplit)", cardSplit in 8..12)
+
+        // 3. Store trail card wave enters left border and tapers cleanly toward right tip inside 76.dp bounds
+        val buffer = com.example.ui.components.SnakeRibbonBuffer(initialCapacity = 32)
+        val cardWidth = 680f
+        val cardHeight = 152f
+        buffer.loadFromTrailCardWave(
+            width = cardWidth,
+            height = cardHeight,
+            bodyRadius = 20f,
+            isTwinTail = true,
+            segmentCount = 22,
+        )
+        assertEquals(22, buffer.pointCount)
+        assertTrue("Left trunk must enter smoothly off the left border", buffer.xs[0] < 0f)
+        assertTrue("Right tip must extend smoothly toward right showcase edge", buffer.xs[21] > cardWidth * 0.80f)
+
+        val trunkCount = buffer.prepareTwinTailBranches(
+            startSegmentIndex = 0,
+            totalSegments = 22,
+            splitGlobalIdx = cardSplit,
+            maxSpread = 42f,
+        )
+        assertEquals(cardSplit + 1, trunkCount)
+        assertTrue("Twin branches must cover remaining segments", buffer.branchPointCount >= 10)
+        val bLast = buffer.branchPointCount - 1
+        assertTrue(
+            "Upper and lower twin tails must diverge symmetrically around spine",
+            buffer.branchUpperYs[bLast] > buffer.branchLowerYs[bLast] + 20f ||
+                buffer.branchUpperYs[bLast] < buffer.branchLowerYs[bLast] - 20f,
+        )
+        assertTrue("Twin branch radii must taper toward pointed tips", buffer.branchRadii[bLast] < buffer.branchRadii[0])
     }
 }

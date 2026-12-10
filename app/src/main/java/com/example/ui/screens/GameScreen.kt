@@ -217,13 +217,17 @@ private fun GameOverOverlay(
                     label = stringResource(R.string.game_over_final_score),
                     value = result.finalScore.toString(),
                     valueColor = if (result.isNewBest) SolarGold else accentColor,
-                    modifier = Modifier.weight(1f),
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("game_over_final_score_tile"),
                 )
                 StatTile(
                     label = stringResource(R.string.game_over_peak_length),
                     value = result.peakLength.toString(),
-                    valueColor = TextPrimary,
-                    modifier = Modifier.weight(1f),
+                    valueColor = NeonCyan,
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("game_over_peak_length_tile"),
                 )
             }
 
@@ -237,13 +241,17 @@ private fun GameOverOverlay(
                     label = stringResource(R.string.game_over_eliminations),
                     value = result.eliminationsCount.toString(),
                     valueColor = SolarGold,
-                    modifier = Modifier.weight(1f),
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("game_over_eliminations_tile"),
                 )
                 StatTile(
                     label = stringResource(R.string.game_over_best_rank),
                     value = "#${result.bestRank}",
                     valueColor = accentColor,
-                    modifier = Modifier.weight(1f),
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("game_over_best_rank_tile"),
                 )
             }
 

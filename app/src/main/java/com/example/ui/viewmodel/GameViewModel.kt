@@ -1,5 +1,6 @@
 package com.example.ui.viewmodel
 
+import androidx.annotation.StringRes
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.ui.graphics.Color
 import androidx.lifecycle.ViewModel
@@ -50,6 +51,16 @@ data class StoreValidationFeedback(
     val missingSparks: Int,
 )
 
+data class StorePurchaseSuccess(
+    val eventId: Long,
+    val itemId: String,
+    val category: StoreCategory,
+    val itemName: String? = null,
+    @StringRes val itemNameResId: Int? = null,
+    val paidSparks: Int,
+    val remainingBalance: Int,
+)
+
 data class GameUiState(
     val phase: GamePhase = GamePhase.Lobby,
     val activeHubSection: HubSection = HubSection.PLAY,
@@ -59,6 +70,7 @@ data class GameUiState(
     val isDifficultyOverlayVisible: Boolean = false,
     val isSettingsOverlayVisible: Boolean = false,
     val storeValidationFeedback: StoreValidationFeedback? = null,
+    val storePurchaseSuccess: StorePurchaseSuccess? = null,
     val hudSnapshot: ArenaHudSnapshot = ArenaHudSnapshot(),
 ) {
     val selectedSkin: SnakeSkin get() = progress.equippedSkin
@@ -98,6 +110,7 @@ class GameViewModel(
     private var lastHudScore = 0
     private var isSecondFingerBoostHeld = false
     private var isIndicatorBoostHeld = false
+    private var nextStorePurchaseEventId = 1L
     private val soundCueBuffer = ArrayList<SoundCue>(8)
 
     init {
@@ -361,6 +374,7 @@ class GameViewModel(
             it.copy(
                 activeHubSection = section,
                 storeValidationFeedback = null,
+                storePurchaseSuccess = null,
             )
         }
     }
@@ -373,12 +387,17 @@ class GameViewModel(
             it.copy(
                 activeStoreCategory = category,
                 storeValidationFeedback = null,
+                storePurchaseSuccess = null,
             )
         }
     }
 
     fun dismissStoreValidationFeedback() {
         _uiState.update { it.copy(storeValidationFeedback = null) }
+    }
+
+    fun dismissStorePurchaseSuccess() {
+        _uiState.update { it.copy(storePurchaseSuccess = null) }
     }
 
     fun selectSkin(skin: SnakeSkin) {
@@ -448,6 +467,16 @@ class GameViewModel(
         validate = { economyManager.validateSkinPurchase(skin, it) },
         equipOwned = { selectSkin(skin) },
         persistPurchase = { pm -> pm.purchaseSkin(skin) },
+        buildSuccessFeedback = { valid ->
+            StorePurchaseSuccess(
+                eventId = nextStorePurchaseEventId++,
+                itemId = skin.id,
+                category = StoreCategory.SKINS,
+                itemName = skin.displayName,
+                paidSparks = valid.costSparks,
+                remainingBalance = valid.remainingBalance,
+            )
+        },
         applyOfflinePurchase = { progress, remainingBalance ->
             progress.copy(
                 sparksBalance = remainingBalance,
@@ -461,6 +490,16 @@ class GameViewModel(
         validate = { economyManager.validateTrailPurchase(trail, it) },
         equipOwned = { selectTrail(trail) },
         persistPurchase = { pm -> pm.purchaseTrail(trail) },
+        buildSuccessFeedback = { valid ->
+            StorePurchaseSuccess(
+                eventId = nextStorePurchaseEventId++,
+                itemId = trail.id,
+                category = StoreCategory.TRAILS,
+                itemNameResId = trail.nameResId,
+                paidSparks = valid.costSparks,
+                remainingBalance = valid.remainingBalance,
+            )
+        },
         applyOfflinePurchase = { progress, remainingBalance ->
             progress.copy(
                 sparksBalance = remainingBalance,
@@ -474,6 +513,16 @@ class GameViewModel(
         validate = { economyManager.validateEyePurchase(eye, it) },
         equipOwned = { selectEye(eye) },
         persistPurchase = { pm -> pm.purchaseEye(eye) },
+        buildSuccessFeedback = { valid ->
+            StorePurchaseSuccess(
+                eventId = nextStorePurchaseEventId++,
+                itemId = eye.id,
+                category = StoreCategory.EYES,
+                itemNameResId = eye.nameResId,
+                paidSparks = valid.costSparks,
+                remainingBalance = valid.remainingBalance,
+            )
+        },
         applyOfflinePurchase = { progress, remainingBalance ->
             progress.copy(
                 sparksBalance = remainingBalance,
@@ -487,6 +536,7 @@ class GameViewModel(
         validate: (PlayerProgress) -> PurchaseValidationResult,
         crossinline equipOwned: () -> Unit,
         crossinline persistPurchase: suspend (PersistenceManager) -> PurchaseValidationResult,
+        crossinline buildSuccessFeedback: (PurchaseValidationResult.Valid) -> StorePurchaseSuccess,
         crossinline applyOfflinePurchase: (PlayerProgress, Int) -> PlayerProgress,
     ) {
         when (val validation = validate(_uiState.value.progress)) {
@@ -497,13 +547,17 @@ class GameViewModel(
                 val pm = persistenceManager
                 if (pm != null) {
                     viewModelScope.launch {
-                        handleRepositoryValidation(persistPurchase(pm))
+                        handleRepositoryValidation(persistPurchase(pm)) { valid ->
+                            buildSuccessFeedback(valid)
+                        }
                     }
                 } else {
                     playPurchaseSuccessFeedback()
+                    val success = buildSuccessFeedback(validation)
                     _uiState.update { state ->
                         state.copy(
                             storeValidationFeedback = null,
+                            storePurchaseSuccess = success,
                             progress = applyOfflinePurchase(state.progress, validation.remainingBalance),
                         )
                     }
@@ -512,12 +566,21 @@ class GameViewModel(
         }
     }
 
-    private fun handleRepositoryValidation(result: PurchaseValidationResult) {
+    private inline fun handleRepositoryValidation(
+        result: PurchaseValidationResult,
+        buildSuccessFeedback: (PurchaseValidationResult.Valid) -> StorePurchaseSuccess,
+    ) {
         when (result) {
             is PurchaseValidationResult.InsufficientFunds -> emitInsufficientFunds(result)
             is PurchaseValidationResult.Valid -> {
                 playPurchaseSuccessFeedback()
-                _uiState.update { it.copy(storeValidationFeedback = null) }
+                val success = buildSuccessFeedback(result)
+                _uiState.update {
+                    it.copy(
+                        storeValidationFeedback = null,
+                        storePurchaseSuccess = success,
+                    )
+                }
             }
             else -> _uiState.update { it.copy(storeValidationFeedback = null) }
         }
@@ -526,6 +589,7 @@ class GameViewModel(
     private fun emitInsufficientFunds(result: PurchaseValidationResult.InsufficientFunds) {
         _uiState.update {
             it.copy(
+                storePurchaseSuccess = null,
                 storeValidationFeedback = StoreValidationFeedback(
                     itemId = result.itemId,
                     requiredSparks = result.requiredSparks,
@@ -622,6 +686,7 @@ class GameViewModel(
                 isDifficultyOverlayVisible = false,
                 isSettingsOverlayVisible = false,
                 storeValidationFeedback = null,
+                storePurchaseSuccess = null,
                 hudSnapshot = engine.buildHudSnapshot(forceRefreshFoodBlips = true),
             )
         }

@@ -263,4 +263,51 @@ class PersistenceManagerTest {
 
         scope.cancel()
     }
+
+    @Test
+    fun persistenceManager_persistsTwinTailUnlockAndEquipAcrossRestarts() = runBlocking {
+        val backingFile = File(tempFolder.root, "neon_snake_twin_tail_test.preferences_pb")
+        val scope1 = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val dataStore1 = PreferenceDataStoreFactory.create(
+            scope = scope1,
+            produceFile = { backingFile },
+        )
+        val manager1 = PersistenceManager(dataStore1, EconomyManager())
+
+        // Earn enough Sparks to unlock TWIN_TAIL (180 starter + 220 earned = 400 >= 360)
+        manager1.recordMatchResult(
+            GameResult(
+                finalScore = 1200,
+                peakLength = 42,
+                survivedSeconds = 80,
+                foodEaten = 24,
+                eliminationsCount = 4,
+                bestRank = 1,
+                isNewBest = true,
+                deathReason = DeathReason.ARENA_BOUNDARY,
+            ),
+            earnedSparks = 220,
+        )
+        val purchase = manager1.purchaseTrail(TrailStyle.TWIN_TAIL)
+        assertTrue(purchase is PurchaseValidationResult.Valid)
+        manager1.equipTrail(TrailStyle.TWIN_TAIL.id)
+
+        scope1.cancel()
+        scope1.coroutineContext[kotlinx.coroutines.Job]?.join()
+
+        val scope2 = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val dataStore2 = PreferenceDataStoreFactory.create(
+            scope = scope2,
+            produceFile = { backingFile },
+        )
+        val manager2 = PersistenceManager(dataStore2, EconomyManager())
+        val reloaded = manager2.getSnapshot()
+
+        assertEquals(40, reloaded.sparksBalance)
+        assertTrue(TrailStyle.TWIN_TAIL.id in reloaded.unlockedTrailIds)
+        assertEquals(TrailStyle.TWIN_TAIL, reloaded.equippedTrail)
+        assertEquals(17, reloaded.totalCatalogItemsCount)
+
+        scope2.cancel()
+    }
 }

@@ -14,7 +14,10 @@ val LocalIsWhiteHub = compositionLocalOf { false }
 
 fun Color.forHubText(isWhiteHub: Boolean): Color {
     if (!isWhiteHub) return this
-    return if (luminance() > 0.34f) lerp(this, CyberWhiteTextPrimary, 0.38f) else this
+    val lum = luminance()
+    if (lum <= 0.34f) return this
+    val darkenFactor = (0.42f + (lum - 0.34f) * 0.48f).coerceIn(0.42f, 0.68f)
+    return lerp(this, CyberWhiteTextPrimary, darkenFactor)
 }
 
 fun Color.forHubContentOnFill(): Color =

@@ -40,6 +40,12 @@ enum class TrailStyle(
         nameResId = R.string.trail_stars_name,
         priceSparks = 280,
         isStarter = false,
+    ),
+    TWIN_TAIL(
+        id = "trail_twin_tail",
+        nameResId = R.string.trail_twin_tail_name,
+        priceSparks = 360,
+        isStarter = false,
     );
 
     companion object {

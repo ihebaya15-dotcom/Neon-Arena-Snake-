@@ -285,10 +285,11 @@ data class BotMapBlip(
 data class LeaderboardEntry(
     val snakeId: String,
     val displayName: String,
-    val score: Int,
+    val score: Int = 0,
     val rank: Int,
     val color: Color,
     val isPlayer: Boolean,
+    val length: Int = 0,
 )
 
 data class KillFeedEvent(
