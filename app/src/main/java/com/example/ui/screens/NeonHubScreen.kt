@@ -1,5 +1,6 @@
 package com.example.ui.screens
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.LinearEasing
@@ -109,6 +110,7 @@ import com.example.ui.theme.forHubContentOnFill
 import com.example.ui.theme.forHubText
 import com.example.ui.viewmodel.StorePurchaseSuccess
 import com.example.ui.viewmodel.StoreValidationFeedback
+import java.util.Locale
 import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.sin
@@ -136,6 +138,10 @@ fun NeonHubScreen(
     onStartGame: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    BackHandler(enabled = activeSection != HubSection.PLAY) {
+        onSelectSection(HubSection.PLAY)
+    }
+
     val infiniteTransition = rememberInfiniteTransition(label = "hub_anim")
     val wavePhase by infiniteTransition.animateFloat(
         initialValue = 0f,
@@ -405,7 +411,7 @@ private fun HubTopStatusBar(
                     ),
             )
             Text(
-                text = "NEON SNAKE",
+                text = stringResource(R.string.app_name).uppercase(Locale.ROOT),
                 style = MaterialTheme.typography.titleLarge,
                 color = readableAccent,
                 maxLines = 1,

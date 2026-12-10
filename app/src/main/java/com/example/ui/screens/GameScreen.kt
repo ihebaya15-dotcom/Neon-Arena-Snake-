@@ -22,8 +22,10 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ExitToApp
 import androidx.compose.material.icons.rounded.Bolt
@@ -65,6 +67,7 @@ import com.example.ui.theme.SolarGold
 import com.example.ui.theme.SpaceObsidian
 import com.example.ui.theme.TextPrimary
 import com.example.ui.theme.TextSecondary
+import com.example.ui.theme.forHubContentOnFill
 import com.example.ui.viewmodel.GameUiState
 import com.example.ui.viewmodel.GameViewModel
 
@@ -182,6 +185,7 @@ private fun GameOverOverlay(
                 .clip(RoundedCornerShape(28.dp))
                 .background(HudGlassSurface)
                 .border(1.5.dp, DangerCrimson.copy(alpha = 0.65f), RoundedCornerShape(28.dp))
+                .verticalScroll(rememberScrollState())
                 .padding(24.dp)
                 .testTag("game_over_card"),
         ) {
@@ -288,7 +292,7 @@ private fun GameOverOverlay(
                 shape = RoundedCornerShape(18.dp),
                 colors = ButtonDefaults.buttonColors(
                     containerColor = accentColor,
-                    contentColor = SpaceObsidian,
+                    contentColor = accentColor.forHubContentOnFill(),
                 ),
                 modifier = Modifier
                     .fillMaxWidth()
@@ -413,6 +417,7 @@ private fun PauseOverlay(
                 .clip(RoundedCornerShape(28.dp))
                 .background(HudGlassSurface)
                 .border(1.5.dp, accentColor.copy(alpha = 0.65f), RoundedCornerShape(28.dp))
+                .verticalScroll(rememberScrollState())
                 .padding(24.dp)
                 .testTag("pause_overlay_card"),
         ) {
@@ -477,7 +482,7 @@ private fun PauseOverlay(
                 shape = RoundedCornerShape(18.dp),
                 colors = ButtonDefaults.buttonColors(
                     containerColor = accentColor,
-                    contentColor = SpaceObsidian,
+                    contentColor = accentColor.forHubContentOnFill(),
                 ),
                 modifier = Modifier
                     .fillMaxWidth()

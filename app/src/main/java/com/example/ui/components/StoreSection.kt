@@ -223,7 +223,6 @@ fun StoreSection(
                         onClick = onDismissPurchaseSuccess,
                         modifier = Modifier
                             .minimumInteractiveComponentSize()
-                            .size(36.dp)
                             .testTag("store_purchase_success_dismiss"),
                     ) {
                         Icon(
@@ -306,7 +305,7 @@ fun StoreSection(
                         onClick = onDismissValidationFeedback,
                         modifier = Modifier
                             .minimumInteractiveComponentSize()
-                            .size(32.dp),
+                            .testTag("store_validation_dismiss"),
                     ) {
                         Icon(
                             imageVector = Icons.Rounded.Close,

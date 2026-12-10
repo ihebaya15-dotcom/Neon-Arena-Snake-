@@ -14,6 +14,7 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.util.EnumMap
 import kotlin.math.PI
 import kotlin.math.cos
@@ -64,6 +65,9 @@ class SoundManager(
     private var gainFadeJob: Job? = null
     private var crossfadeJob: Job? = null
     private var duckJob: Job? = null
+    private var prepareJob: Job? = null
+    private var prepareRequestId: Long = 0L
+    private var preparingTrack: MusicTrack? = null
     private var foodStreakStep: Int = 0
     private var lastFoodElapsedMs: Long = 0L
 
@@ -257,6 +261,9 @@ class SoundManager(
         crossfadeJob?.cancel()
         gainFadeJob?.cancel()
         duckJob?.cancel()
+        prepareJob?.cancel()
+        prepareRequestId++
+        preparingTrack = null
         audioScope.cancel()
         releaseAllPlayers()
         synchronized(loadedSoundIds) {
@@ -299,6 +306,7 @@ class SoundManager(
 
         crossfadeJob?.cancel()
         gainFadeJob?.cancel()
+        prepareJob?.cancel()
         releasePlayer(fadingOutPlayer)
         fadingOutPlayer = activePlayer
         activePlayer = null
@@ -308,35 +316,49 @@ class SoundManager(
         incomingMixFactor = 0.0f
         outgoingMixGain = outgoingStartGain
 
-        val incoming = createMediaPlayerForTrack(nextTrack, initialEffectiveGain = 0f)
-        if (incoming == null) {
-            releasePlayer(fadingOutPlayer)
-            fadingOutPlayer = null
-            incomingMixFactor = 1.0f
-            outgoingMixGain = 0.0f
-            currentGain = targetSceneGain
-            return
-        }
-        activePlayer = incoming
-        runCatching { incoming.start() }
-
-        crossfadeJob = audioScope.launch {
-            val stepDelayMs = (CROSSFADE_DURATION_MS / CROSSFADE_STEPS).coerceAtLeast(16L)
-            currentGain = targetSceneGain
-            for (step in 1..CROSSFADE_STEPS) {
-                if (!isActive) return@launch
-                val t = step.toFloat() / CROSSFADE_STEPS
-                incomingMixFactor = sin(t * (PI / 2.0)).toFloat()
-                outgoingMixGain = outgoingStartGain * cos(t * (PI / 2.0)).toFloat()
-                applyImmediatePlayerGain()
-                delay(stepDelayMs)
+        val requestId = ++prepareRequestId
+        preparingTrack = nextTrack
+        prepareJob = audioScope.launch {
+            val prepared = withContext(Dispatchers.IO) {
+                createPreparedMediaPlayer(nextTrack, initialEffectiveGain = 0f)
             }
-            incomingMixFactor = 1.0f
-            outgoingMixGain = 0.0f
-            currentGain = targetSceneGain
-            applyImmediatePlayerGain()
-            releasePlayer(fadingOutPlayer)
-            fadingOutPlayer = null
+            if (!isActive || isReleased || requestId != prepareRequestId ||
+                !isMusicEnabled || !isForeground || activeTrack != nextTrack
+            ) {
+                releasePlayer(prepared)
+                return@launch
+            }
+            preparingTrack = null
+            if (prepared == null) {
+                releasePlayer(fadingOutPlayer)
+                fadingOutPlayer = null
+                incomingMixFactor = 1.0f
+                outgoingMixGain = 0.0f
+                currentGain = targetSceneGain
+                return@launch
+            }
+            configureLoopingAndCompletion(prepared)
+            activePlayer = prepared
+            runCatching { prepared.start() }
+
+            crossfadeJob = audioScope.launch {
+                val stepDelayMs = (CROSSFADE_DURATION_MS / CROSSFADE_STEPS).coerceAtLeast(16L)
+                currentGain = targetSceneGain
+                for (step in 1..CROSSFADE_STEPS) {
+                    if (!isActive) return@launch
+                    val t = step.toFloat() / CROSSFADE_STEPS
+                    incomingMixFactor = sin(t * (PI / 2.0)).toFloat()
+                    outgoingMixGain = outgoingStartGain * cos(t * (PI / 2.0)).toFloat()
+                    applyImmediatePlayerGain()
+                    delay(stepDelayMs)
+                }
+                incomingMixFactor = 1.0f
+                outgoingMixGain = 0.0f
+                currentGain = targetSceneGain
+                applyImmediatePlayerGain()
+                releasePlayer(fadingOutPlayer)
+                fadingOutPlayer = null
+            }
         }
     }
 
@@ -344,6 +366,10 @@ class SoundManager(
         if (isReleased) return
         val shouldPlay = isMusicEnabled && isForeground
         if (!shouldPlay) {
+            prepareRequestId++
+            prepareJob?.cancel()
+            prepareJob = null
+            preparingTrack = null
             crossfadeJob?.cancel()
             releasePlayer(fadingOutPlayer)
             fadingOutPlayer = null
@@ -366,23 +392,55 @@ class SoundManager(
         }
 
         activeTrack = desiredTrack
-        val player = activePlayer ?: createMediaPlayerForTrack(
-            activeTrack,
-            initialEffectiveGain = (targetGainForScene(activeScene) * backgroundMusicVolume * duckMultiplier).coerceIn(0f, 1f),
-        )?.also { activePlayer = it } ?: return
+        val existingPlayer = activePlayer
+        if (existingPlayer != null) {
+            runCatching {
+                currentGain = targetGainForScene(activeScene)
+                incomingMixFactor = 1.0f
+                applyImmediatePlayerGain()
+                configureLoopingAndCompletion(existingPlayer)
+                if (!existingPlayer.isPlaying) {
+                    existingPlayer.start()
+                }
+            }
+            return
+        }
 
-        runCatching {
-            currentGain = targetGainForScene(activeScene)
-            incomingMixFactor = 1.0f
-            applyImmediatePlayerGain()
-            configureLoopingAndCompletion(player)
-            if (!player.isPlaying) {
-                player.start()
+        if (prepareJob?.isActive == true && preparingTrack == desiredTrack) {
+            return
+        }
+
+        val requestId = ++prepareRequestId
+        preparingTrack = desiredTrack
+        prepareJob?.cancel()
+        prepareJob = audioScope.launch {
+            val initialEffectiveGain =
+                (targetGainForScene(activeScene) * backgroundMusicVolume * duckMultiplier).coerceIn(0f, 1f)
+            val prepared = withContext(Dispatchers.IO) {
+                createPreparedMediaPlayer(desiredTrack, initialEffectiveGain)
+            }
+            if (!isActive || isReleased || requestId != prepareRequestId ||
+                !isMusicEnabled || !isForeground || activeTrack != desiredTrack
+            ) {
+                releasePlayer(prepared)
+                return@launch
+            }
+            preparingTrack = null
+            prepared ?: return@launch
+            activePlayer = prepared
+            runCatching {
+                currentGain = targetGainForScene(activeScene)
+                incomingMixFactor = 1.0f
+                applyImmediatePlayerGain()
+                configureLoopingAndCompletion(prepared)
+                if (!prepared.isPlaying) {
+                    prepared.start()
+                }
             }
         }
     }
 
-    private fun createMediaPlayerForTrack(
+    private fun createPreparedMediaPlayer(
         track: MusicTrack,
         initialEffectiveGain: Float,
     ): MediaPlayer? {
@@ -395,7 +453,6 @@ class SoundManager(
                 mp.setDataSource(afd.fileDescriptor, afd.startOffset, afd.length)
             }
             mp.prepare()
-            configureLoopingAndCompletion(mp)
             val clamped = initialEffectiveGain.coerceIn(0f, 1f)
             mp.setVolume(clamped, clamped)
             mp

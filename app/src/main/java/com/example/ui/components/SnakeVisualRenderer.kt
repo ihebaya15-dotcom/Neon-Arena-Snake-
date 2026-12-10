@@ -7,11 +7,13 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.PathOperation
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.withTransform
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -55,6 +57,8 @@ class SnakeRibbonBuffer(initialCapacity: Int = 128) {
         private set
     var normY = FloatArray(initialCapacity)
         private set
+    var workHalfWidths = FloatArray(initialCapacity)
+        private set
     var pointCount: Int = 0
     var baseBodyRadius: Float = 12f
         private set
@@ -78,7 +82,19 @@ class SnakeRibbonBuffer(initialCapacity: Int = 128) {
         private set
     var branchLowerNormY = FloatArray(32)
         private set
+    var workBranchHalfWidths = FloatArray(32)
+        private set
     var branchPointCount: Int = 0
+
+    internal val sampledPoint = MutableSampledSpinePoint()
+
+    private var cachedCardMode: Int = 0
+    private var cachedCardWidth: Float = -1f
+    private var cachedCardHeight: Float = -1f
+    private var cachedCardRadius: Float = -1f
+    private var cachedCardCount: Int = -1
+    private var cachedCardIsTwin: Boolean = false
+    private var radiiMutatedByTwin: Boolean = false
 
     val glowPath = Path()
     val outerBodyPath = Path()
@@ -91,6 +107,8 @@ class SnakeRibbonBuffer(initialCapacity: Int = 128) {
     val visorPath = Path()
     val trailBackPath = Path()
     val trailFrontPath = Path()
+    val branchUpperWorkPath = Path()
+    val branchLowerWorkPath = Path()
 
     fun ensureCapacity(required: Int) {
         if (required <= xs.size) return
@@ -103,6 +121,7 @@ class SnakeRibbonBuffer(initialCapacity: Int = 128) {
         radii = FloatArray(newCap)
         normX = FloatArray(newCap)
         normY = FloatArray(newCap)
+        workHalfWidths = FloatArray(newCap)
     }
 
     fun ensureBranchCapacity(required: Int) {
@@ -120,6 +139,7 @@ class SnakeRibbonBuffer(initialCapacity: Int = 128) {
         branchUpperNormY = FloatArray(newCap)
         branchLowerNormX = FloatArray(newCap)
         branchLowerNormY = FloatArray(newCap)
+        workBranchHalfWidths = FloatArray(newCap)
     }
 
     /**
@@ -133,6 +153,8 @@ class SnakeRibbonBuffer(initialCapacity: Int = 128) {
         headX: Float,
         headY: Float,
     ) {
+        cachedCardMode = 0
+        radiiMutatedByTwin = false
         baseBodyRadius = bodyRadius
         val spanCount = (endIndex - startIndex + 1).coerceAtLeast(0)
         if (spanCount < 2) {
@@ -171,6 +193,8 @@ class SnakeRibbonBuffer(initialCapacity: Int = 128) {
         headXFraction: Float = 0.21f,
         tailXFraction: Float = 0.84f,
     ) {
+        cachedCardMode = 0
+        radiiMutatedByTwin = false
         baseBodyRadius = bodyRadius
         val tailX = width * tailXFraction
         val headX = width * headXFraction
@@ -203,6 +227,23 @@ class SnakeRibbonBuffer(initialCapacity: Int = 128) {
         segmentCount: Int = if (isTwinTail) 22 else 16,
         amplitudeFraction: Float = if (isTwinTail) 0.10f else 0.12f,
     ) {
+        if (!radiiMutatedByTwin &&
+            cachedCardMode == 1 &&
+            cachedCardWidth == width &&
+            cachedCardHeight == height &&
+            cachedCardRadius == bodyRadius &&
+            cachedCardCount == segmentCount &&
+            cachedCardIsTwin == isTwinTail
+        ) {
+            return
+        }
+        cachedCardMode = 1
+        cachedCardWidth = width
+        cachedCardHeight = height
+        cachedCardRadius = bodyRadius
+        cachedCardCount = segmentCount
+        cachedCardIsTwin = isTwinTail
+        radiiMutatedByTwin = false
         baseBodyRadius = bodyRadius
         val leftAnchorX = -bodyRadius * 0.45f
         val rightTipX = width * (if (isTwinTail) 0.88f else 0.86f)
@@ -236,6 +277,21 @@ class SnakeRibbonBuffer(initialCapacity: Int = 128) {
         bodyRadius: Float,
         segmentCount: Int = 8,
     ) {
+        if (cachedCardMode == 2 &&
+            cachedCardWidth == width &&
+            cachedCardHeight == height &&
+            cachedCardRadius == bodyRadius &&
+            cachedCardCount == segmentCount
+        ) {
+            return
+        }
+        cachedCardMode = 2
+        cachedCardWidth = width
+        cachedCardHeight = height
+        cachedCardRadius = bodyRadius
+        cachedCardCount = segmentCount
+        cachedCardIsTwin = false
+        radiiMutatedByTwin = false
         baseBodyRadius = bodyRadius
         val headX = width * 0.44f
         val rightAnchorX = width + bodyRadius * 0.35f
@@ -276,6 +332,9 @@ class SnakeRibbonBuffer(initialCapacity: Int = 128) {
 
         // Keep trunk full-bodied right into the Y-junction rather than pre-tapering to a point
         val trunkKeepLimit = if (trunkCount > 0) trunkCount else 0
+        if (trunkKeepLimit > 0) {
+            radiiMutatedByTwin = true
+        }
         for (i in 0 until trunkKeepLimit) {
             val approach = if (splitLocalIdx > 0) (i.toFloat() / splitLocalIdx.toFloat()).coerceIn(0f, 1f) else 1f
             val blendAtSplit = if (approach > 0.78f) {
@@ -350,17 +409,17 @@ class SnakeRibbonBuffer(initialCapacity: Int = 128) {
 
 /**
  * Keeps the main snake body uniform and full-bodied, tapering smoothly across only
- * the final [tailTaperSegments] (5-6) segments down to a graceful pointed tail tip.
+ * the final [tailTaperSegments] (5-6) segments down to a soft, rounded tail tip.
  */
 internal fun computeBodyRadiusMultiplier(
     distFromTailSegments: Int,
     tailTaperSegments: Int = DEFAULT_TAIL_TAPER_SEGMENTS,
 ): Float {
     if (distFromTailSegments >= tailTaperSegments) return 1.0f
-    if (distFromTailSegments <= 0) return 0.14f
+    if (distFromTailSegments <= 0) return 0.28f
     val t = (distFromTailSegments.toFloat() / tailTaperSegments.toFloat()).coerceIn(0f, 1f)
     val smooth = t * t * (3f - 2f * t)
-    return 0.14f + 0.86f * smooth
+    return 0.28f + 0.72f * smooth
 }
 
 internal fun computeTwinTailSplitIndex(
@@ -371,26 +430,30 @@ internal fun computeTwinTailSplitIndex(
     if (isTrailCardPreview) {
         return (totalSegments * 0.45f).roundToInt().coerceIn(4, totalSegments - 5)
     }
-    val branchSegments = (totalSegments * 0.23f).roundToInt().coerceIn(4, 24)
+    val branchSegments = (totalSegments * 0.18f).roundToInt().coerceIn(5, 9)
     return (totalSegments - branchSegments).coerceIn(3, totalSegments - 4)
 }
 
 internal fun computeTwinTailLateralSpread(u: Float, maxSpread: Float): Float {
     if (u <= 0f) return 0f
     val clampedU = u.coerceIn(0f, 1f)
-    val smoothWindow = (clampedU * 2.8f).coerceIn(0f, 1f)
+    val smoothWindow = (clampedU * 2.6f).coerceIn(0f, 1f)
     val entry = smoothWindow * smoothWindow * (3f - 2f * smoothWindow)
-    return maxSpread * sin(clampedU * 2.25f) * (0.18f + 0.82f * entry)
+    return maxSpread * sin(clampedU * 2.05f) * (0.16f + 0.84f * entry)
 }
 
 internal fun computeTwinBranchRadiusMultiplier(u: Float): Float {
     val clampedU = u.coerceIn(0f, 1f)
     val smooth = clampedU * clampedU * (3f - 2f * clampedU)
-    return 0.84f - 0.70f * smooth
+    return 0.84f - 0.56f * smooth
 }
 
 private const val DEFAULT_TAIL_TAPER_SEGMENTS = 6
 private const val RAD_TO_DEG = (180.0 / PI).toFloat()
+
+private val STARLIGHT_STAR_OFFSETS_U = floatArrayOf(0.24f, 0.48f, 0.62f, 0.86f, 0.97f)
+private val STARLIGHT_STAR_LATERAL_MULT = floatArrayOf(-1.55f, 1.38f, -1.75f, 1.15f, -1.35f)
+private val STARLIGHT_STAR_SCALE = floatArrayOf(0.55f, 0.38f, 0.48f, 0.34f, 0.62f)
 
 private fun buildContinuousRibbonPathFromArrays(
     targetPath: Path,
@@ -399,6 +462,7 @@ private fun buildContinuousRibbonPathFromArrays(
     pr: FloatArray,
     pnx: FloatArray,
     pny: FloatArray,
+    workRadii: FloatArray,
     count: Int,
     widthScale: Float,
     isTailTipIncluded: Boolean,
@@ -410,31 +474,40 @@ private fun buildContinuousRibbonPathFromArrays(
     targetPath.reset()
     if (count < 2) return
 
-    fun halfWidthAt(idx: Int): Float {
-        val base = pr[idx] * widthScale
-        if (!waveModulation) return base
-        val wave = 0.5f + 0.5f * sin((startSegmentIndex + idx) * 0.62f - worldTime * 3.4f)
-        return base * (0.20f + 0.68f * wave)
+    if (waveModulation) {
+        val timeShift = worldTime * 3.4f
+        for (i in 0 until count) {
+            val wave = 0.5f + 0.5f * sin((startSegmentIndex + i) * 0.62f - timeShift)
+            workRadii[i] = pr[i] * widthScale * (0.20f + 0.68f * wave)
+        }
+    } else {
+        for (i in 0 until count) {
+            workRadii[i] = pr[i] * widthScale
+        }
     }
 
-    val r0 = halfWidthAt(0)
+    val r0 = workRadii[0]
     val startLx = px[0] + pnx[0] * r0
     val startLy = py[0] + pny[0] * r0
     targetPath.moveTo(startLx, startLy)
 
     // Left edge forward from headward anchor toward tail
-    for (i in 1 until count - 1) {
-        val r = halfWidthAt(i)
-        val cx = px[i] + pnx[i] * r
-        val cy = py[i] + pny[i] * r
-        val nextR = halfWidthAt(i + 1)
-        val nextX = px[i + 1] + pnx[i + 1] * nextR
-        val nextY = py[i + 1] + pny[i + 1] * nextR
-        targetPath.quadraticTo(cx, cy, (cx + nextX) * 0.5f, (cy + nextY) * 0.5f)
+    if (count > 2) {
+        var cx = px[1] + pnx[1] * workRadii[1]
+        var cy = py[1] + pny[1] * workRadii[1]
+        for (i in 1 until count - 1) {
+            val nextIdx = i + 1
+            val nextR = workRadii[nextIdx]
+            val nextX = px[nextIdx] + pnx[nextIdx] * nextR
+            val nextY = py[nextIdx] + pny[nextIdx] * nextR
+            targetPath.quadraticTo(cx, cy, (cx + nextX) * 0.5f, (cy + nextY) * 0.5f)
+            cx = nextX
+            cy = nextY
+        }
     }
 
     val last = count - 1
-    val rLast = halfWidthAt(last)
+    val rLast = workRadii[last]
     val lastLx = px[last] + pnx[last] * rLast
     val lastLy = py[last] + pny[last] * rLast
     val lastRx = px[last] - pnx[last] * rLast
@@ -444,7 +517,7 @@ private fun buildContinuousRibbonPathFromArrays(
         val dx = px[last] - px[last - 1]
         val dy = py[last] - py[last - 1]
         val len = hypot(dx, dy).coerceAtLeast(0.001f)
-        val tipExtend = (rLast * tailTipExtendFactor).coerceAtLeast(1.5f)
+        val tipExtend = (rLast * tailTipExtendFactor).coerceAtLeast(1.0f)
         val tipX = px[last] + (dx / len) * tipExtend
         val tipY = py[last] + (dy / len) * tipExtend
         targetPath.lineTo(lastLx, lastLy)
@@ -455,14 +528,18 @@ private fun buildContinuousRibbonPathFromArrays(
     }
 
     // Right edge backward from tail toward headward anchor
-    for (i in count - 2 downTo 1) {
-        val r = halfWidthAt(i)
-        val cx = px[i] - pnx[i] * r
-        val cy = py[i] - pny[i] * r
-        val prevR = halfWidthAt(i - 1)
-        val prevX = px[i - 1] - pnx[i - 1] * prevR
-        val prevY = py[i - 1] - pny[i - 1] * prevR
-        targetPath.quadraticTo(cx, cy, (cx + prevX) * 0.5f, (cy + prevY) * 0.5f)
+    if (count > 2) {
+        var rcx = px[count - 2] - pnx[count - 2] * workRadii[count - 2]
+        var rcy = py[count - 2] - pny[count - 2] * workRadii[count - 2]
+        for (i in count - 2 downTo 1) {
+            val prevIdx = i - 1
+            val prevR = workRadii[prevIdx]
+            val prevX = px[prevIdx] - pnx[prevIdx] * prevR
+            val prevY = py[prevIdx] - pny[prevIdx] * prevR
+            targetPath.quadraticTo(rcx, rcy, (rcx + prevX) * 0.5f, (rcy + prevY) * 0.5f)
+            rcx = prevX
+            rcy = prevY
+        }
     }
 
     val startRx = px[0] - pnx[0] * r0
@@ -518,39 +595,172 @@ private fun buildScaleTexturePathFromArrays(
     }
 }
 
-private fun SnakeRibbonBuffer.sampleGlobalSpinePoint(
+internal class MutableSampledSpinePoint {
+    var x: Float = 0f
+    var y: Float = 0f
+    var tx: Float = 1f
+    var ty: Float = 0f
+    var nx: Float = 0f
+    var ny: Float = 1f
+    var radius: Float = 0f
+}
+
+private fun SnakeRibbonBuffer.sampleGlobalSpinePointInto(
     globalPos: Float,
     startSegmentIndex: Int,
-): SampledSpinePoint? {
+    out: MutableSampledSpinePoint = sampledPoint,
+): Boolean {
     val count = pointCount
-    if (count < 2) return null
+    if (count < 2) return false
     val localF = globalPos - startSegmentIndex.toFloat()
-    if (localF < 0f || localF > (count - 1).toFloat()) return null
+    if (localF < 0f || localF > (count - 1).toFloat()) return false
     val i0 = localF.toInt().coerceIn(0, count - 2)
     val frac = (localF - i0).coerceIn(0f, 1f)
-    val x = xs[i0] + (xs[i0 + 1] - xs[i0]) * frac
-    val y = ys[i0] + (ys[i0 + 1] - ys[i0]) * frac
-    val r = radii[i0] + (radii[i0 + 1] - radii[i0]) * frac
+    out.x = xs[i0] + (xs[i0 + 1] - xs[i0]) * frac
+    out.y = ys[i0] + (ys[i0 + 1] - ys[i0]) * frac
+    out.radius = radii[i0] + (radii[i0 + 1] - radii[i0]) * frac
     val dx = xs[i0 + 1] - xs[i0]
     val dy = ys[i0 + 1] - ys[i0]
     val len = hypot(dx, dy).coerceAtLeast(0.001f)
-    val tx = dx / len
-    val ty = dy / len
+    out.tx = dx / len
+    out.ty = dy / len
     val nx = normX[i0] + (normX[i0 + 1] - normX[i0]) * frac
     val ny = normY[i0] + (normY[i0 + 1] - normY[i0]) * frac
     val nLen = hypot(nx, ny).coerceAtLeast(0.001f)
-    return SampledSpinePoint(x, y, tx, ty, nx / nLen, ny / nLen, r)
+    out.nx = nx / nLen
+    out.ny = ny / nLen
+    return true
 }
 
-private data class SampledSpinePoint(
-    val x: Float,
-    val y: Float,
-    val tx: Float,
-    val ty: Float,
-    val nx: Float,
-    val ny: Float,
-    val radius: Float,
-)
+private fun DrawScope.drawRibbonGeometryLayer(
+    buffer: SnakeRibbonBuffer,
+    targetPath: Path,
+    hasTwinBranches: Boolean,
+    twinTrunkCount: Int,
+    startSegmentIndex: Int,
+    branchStartSegIdx: Int,
+    isTailTipIncluded: Boolean,
+    widthScale: Float,
+    tailTipExtendFactor: Float,
+    color: Color,
+    stroke: Stroke? = null,
+    secondaryColor: Color? = null,
+    waveModulation: Boolean = false,
+    worldTime: Float = 0f,
+    mergeTwinSilhouette: Boolean = true,
+) {
+    if (hasTwinBranches) {
+        val bCount = buffer.branchPointCount
+        if (twinTrunkCount >= 2) {
+            buildContinuousRibbonPathFromArrays(
+                targetPath = targetPath,
+                px = buffer.xs,
+                py = buffer.ys,
+                pr = buffer.radii,
+                pnx = buffer.normX,
+                pny = buffer.normY,
+                workRadii = buffer.workHalfWidths,
+                count = twinTrunkCount,
+                widthScale = widthScale,
+                isTailTipIncluded = false,
+                tailTipExtendFactor = tailTipExtendFactor,
+                waveModulation = waveModulation,
+                startSegmentIndex = startSegmentIndex,
+                worldTime = worldTime,
+            )
+        } else {
+            targetPath.reset()
+        }
+        buildContinuousRibbonPathFromArrays(
+            targetPath = buffer.branchUpperWorkPath,
+            px = buffer.branchUpperXs,
+            py = buffer.branchUpperYs,
+            pr = buffer.branchRadii,
+            pnx = buffer.branchUpperNormX,
+            pny = buffer.branchUpperNormY,
+            workRadii = buffer.workBranchHalfWidths,
+            count = bCount,
+            widthScale = widthScale,
+            isTailTipIncluded = isTailTipIncluded,
+            tailTipExtendFactor = tailTipExtendFactor,
+            waveModulation = waveModulation,
+            startSegmentIndex = branchStartSegIdx,
+            worldTime = worldTime,
+        )
+        buildContinuousRibbonPathFromArrays(
+            targetPath = buffer.branchLowerWorkPath,
+            px = buffer.branchLowerXs,
+            py = buffer.branchLowerYs,
+            pr = buffer.branchRadii,
+            pnx = buffer.branchLowerNormX,
+            pny = buffer.branchLowerNormY,
+            workRadii = buffer.workBranchHalfWidths,
+            count = bCount,
+            widthScale = widthScale,
+            isTailTipIncluded = isTailTipIncluded,
+            tailTipExtendFactor = tailTipExtendFactor,
+            waveModulation = waveModulation,
+            startSegmentIndex = branchStartSegIdx,
+            worldTime = worldTime,
+        )
+        if (mergeTwinSilhouette) {
+            // Union trunk + upper + lower into one seamless Y silhouette for stroked or semi-transparent layers
+            if (twinTrunkCount >= 2) {
+                targetPath.op(targetPath, buffer.branchUpperWorkPath, PathOperation.Union)
+                targetPath.op(targetPath, buffer.branchLowerWorkPath, PathOperation.Union)
+            } else {
+                targetPath.op(buffer.branchUpperWorkPath, buffer.branchLowerWorkPath, PathOperation.Union)
+            }
+            if (stroke != null) {
+                drawPath(path = targetPath, color = color, style = stroke)
+            } else {
+                drawPath(path = targetPath, color = color)
+            }
+            if (secondaryColor != null) {
+                drawPath(path = targetPath, color = secondaryColor)
+            }
+        } else {
+            // Opaque fill shortcut: draw parts directly without CPU PathOperation.Union
+            if (twinTrunkCount >= 2) {
+                drawPath(path = targetPath, color = color)
+            }
+            drawPath(path = buffer.branchUpperWorkPath, color = color)
+            drawPath(path = buffer.branchLowerWorkPath, color = color)
+            if (secondaryColor != null) {
+                if (twinTrunkCount >= 2) {
+                    drawPath(path = targetPath, color = secondaryColor)
+                }
+                drawPath(path = buffer.branchUpperWorkPath, color = secondaryColor)
+                drawPath(path = buffer.branchLowerWorkPath, color = secondaryColor)
+            }
+        }
+    } else {
+        buildContinuousRibbonPathFromArrays(
+            targetPath = targetPath,
+            px = buffer.xs,
+            py = buffer.ys,
+            pr = buffer.radii,
+            pnx = buffer.normX,
+            pny = buffer.normY,
+            workRadii = buffer.workHalfWidths,
+            count = twinTrunkCount,
+            widthScale = widthScale,
+            isTailTipIncluded = isTailTipIncluded && (twinTrunkCount == buffer.pointCount),
+            tailTipExtendFactor = tailTipExtendFactor,
+            waveModulation = waveModulation,
+            startSegmentIndex = startSegmentIndex,
+            worldTime = worldTime,
+        )
+        if (stroke != null) {
+            drawPath(path = targetPath, color = color, style = stroke)
+        } else {
+            drawPath(path = targetPath, color = color)
+        }
+        if (secondaryColor != null) {
+            drawPath(path = targetPath, color = secondaryColor)
+        }
+    }
+}
 
 /**
  * Renders the continuous organic snake body (outer glow, 3D cylindrical shaded fill,
@@ -593,115 +803,27 @@ fun DrawScope.drawOrganicSnake(
                 startSegmentIndex = startSegmentIndex,
                 totalSegments = totalSegments,
                 splitGlobalIdx = splitGlobalIdx,
-                maxSpread = buffer.baseBodyRadius * (if (isTrailCardPreview) 2.10f else 2.25f),
+                maxSpread = buffer.baseBodyRadius * (if (isTrailCardPreview) 2.05f else 1.85f),
             )
         } else {
             buffer.branchPointCount = 0
             buffer.pointCount
         }
         val hasTwinBranches = trailStyle == TrailStyle.TWIN_TAIL && buffer.branchPointCount >= 2
-
-        fun drawRibbonLayerForActiveGeometry(
-            targetPath: Path,
-            widthScale: Float,
-            tailTipExtendFactor: Float,
-            color: Color,
-            stroke: Stroke? = null,
-            waveModulation: Boolean = false,
-        ) {
-            if (hasTwinBranches) {
-                if (twinTrunkCount >= 2) {
-                    buildContinuousRibbonPathFromArrays(
-                        targetPath = targetPath,
-                        px = buffer.xs,
-                        py = buffer.ys,
-                        pr = buffer.radii,
-                        pnx = buffer.normX,
-                        pny = buffer.normY,
-                        count = twinTrunkCount,
-                        widthScale = widthScale,
-                        isTailTipIncluded = false,
-                        tailTipExtendFactor = tailTipExtendFactor,
-                        waveModulation = waveModulation,
-                        startSegmentIndex = startSegmentIndex,
-                        worldTime = worldTime,
-                    )
-                    if (stroke != null) {
-                        drawPath(path = targetPath, color = color, style = stroke)
-                    } else {
-                        drawPath(path = targetPath, color = color)
-                    }
-                }
-                val bCount = buffer.branchPointCount
-                buildContinuousRibbonPathFromArrays(
-                    targetPath = targetPath,
-                    px = buffer.branchUpperXs,
-                    py = buffer.branchUpperYs,
-                    pr = buffer.branchRadii,
-                    pnx = buffer.branchUpperNormX,
-                    pny = buffer.branchUpperNormY,
-                    count = bCount,
-                    widthScale = widthScale,
-                    isTailTipIncluded = isTailTipIncluded,
-                    tailTipExtendFactor = tailTipExtendFactor,
-                    waveModulation = waveModulation,
-                    startSegmentIndex = startSegmentIndex,
-                    worldTime = worldTime,
-                )
-                if (stroke != null) {
-                    drawPath(path = targetPath, color = color, style = stroke)
-                } else {
-                    drawPath(path = targetPath, color = color)
-                }
-                buildContinuousRibbonPathFromArrays(
-                    targetPath = targetPath,
-                    px = buffer.branchLowerXs,
-                    py = buffer.branchLowerYs,
-                    pr = buffer.branchRadii,
-                    pnx = buffer.branchLowerNormX,
-                    pny = buffer.branchLowerNormY,
-                    count = bCount,
-                    widthScale = widthScale,
-                    isTailTipIncluded = isTailTipIncluded,
-                    tailTipExtendFactor = tailTipExtendFactor,
-                    waveModulation = waveModulation,
-                    startSegmentIndex = startSegmentIndex,
-                    worldTime = worldTime,
-                )
-                if (stroke != null) {
-                    drawPath(path = targetPath, color = color, style = stroke)
-                } else {
-                    drawPath(path = targetPath, color = color)
-                }
-            } else {
-                buildContinuousRibbonPathFromArrays(
-                    targetPath = targetPath,
-                    px = buffer.xs,
-                    py = buffer.ys,
-                    pr = buffer.radii,
-                    pnx = buffer.normX,
-                    pny = buffer.normY,
-                    count = twinTrunkCount,
-                    widthScale = widthScale,
-                    isTailTipIncluded = isTailTipIncluded && (twinTrunkCount == buffer.pointCount),
-                    tailTipExtendFactor = tailTipExtendFactor,
-                    waveModulation = waveModulation,
-                    startSegmentIndex = startSegmentIndex,
-                    worldTime = worldTime,
-                )
-                if (stroke != null) {
-                    drawPath(path = targetPath, color = color, style = stroke)
-                } else {
-                    drawPath(path = targetPath, color = color)
-                }
-            }
-        }
+        val branchStartSegIdx = startSegmentIndex + (buffer.pointCount - buffer.branchPointCount)
+        val isOpaqueBody = shieldAlpha >= 0.999f
 
         // 1. Continuous outer neon glow + Back 3D trail layer (behind snake body)
-        drawRibbonLayerForActiveGeometry(
+        drawRibbonGeometryLayer(
+            buffer = buffer,
             targetPath = buffer.glowPath,
+            hasTwinBranches = hasTwinBranches,
+            twinTrunkCount = twinTrunkCount,
+            startSegmentIndex = startSegmentIndex,
+            branchStartSegIdx = branchStartSegIdx,
+            isTailTipIncluded = isTailTipIncluded,
             widthScale = boostGlowScale,
-            tailTipExtendFactor = 1.65f,
+            tailTipExtendFactor = 1.10f,
             color = skin.glowColor.copy(alpha = glowAlpha),
         )
         drawTrailEffectsBack(
@@ -716,46 +838,67 @@ fun DrawScope.drawOrganicSnake(
             isTrailCardPreview = isTrailCardPreview,
         )
 
-        // 2. Darkened 3D outer rim FIRST, then deep flank silhouette ON TOP so Y-junction has zero seam lines
+        // 2. Darkened 3D outer rim + deep flank silhouette (single path build reused for both draws)
         val rimStroke = quantizedStroke((buffer.baseBodyRadius * 0.13f).coerceIn(1.4f, 3.2f))
-        drawRibbonLayerForActiveGeometry(
+        val deepFlankColor = lerp(skin.primaryColor, SpaceObsidian, 0.42f)
+        drawRibbonGeometryLayer(
+            buffer = buffer,
             targetPath = buffer.outerBodyPath,
+            hasTwinBranches = hasTwinBranches,
+            twinTrunkCount = twinTrunkCount,
+            startSegmentIndex = startSegmentIndex,
+            branchStartSegIdx = branchStartSegIdx,
+            isTailTipIncluded = isTailTipIncluded,
             widthScale = 1.0f,
-            tailTipExtendFactor = 2.0f,
+            tailTipExtendFactor = 1.05f,
             color = Color(0xFF040711).copy(alpha = 0.55f * shieldAlpha),
             stroke = rimStroke,
-        )
-        val deepFlankColor = lerp(skin.primaryColor, SpaceObsidian, 0.42f)
-        drawRibbonLayerForActiveGeometry(
-            targetPath = buffer.outerBodyPath,
-            widthScale = 1.0f,
-            tailTipExtendFactor = 2.0f,
-            color = deepFlankColor.copy(alpha = shieldAlpha),
+            secondaryColor = deepFlankColor.copy(alpha = shieldAlpha),
         )
 
-        // 3. Smooth primary body fill inset for cylindrical volume
-        drawRibbonLayerForActiveGeometry(
+        // 3. Smooth primary body fill inset for cylindrical volume (skips Path.op Union when opaque)
+        drawRibbonGeometryLayer(
+            buffer = buffer,
             targetPath = buffer.innerBodyPath,
+            hasTwinBranches = hasTwinBranches,
+            twinTrunkCount = twinTrunkCount,
+            startSegmentIndex = startSegmentIndex,
+            branchStartSegIdx = branchStartSegIdx,
+            isTailTipIncluded = isTailTipIncluded,
             widthScale = 0.86f,
-            tailTipExtendFactor = 1.75f,
+            tailTipExtendFactor = 0.96f,
             color = skin.primaryColor.copy(alpha = shieldAlpha),
+            mergeTwinSilhouette = !isOpaqueBody,
         )
 
         // 4. Undulating flowing secondaryColor blend along the spine
-        drawRibbonLayerForActiveGeometry(
+        drawRibbonGeometryLayer(
+            buffer = buffer,
             targetPath = buffer.secondaryWavePath,
+            hasTwinBranches = hasTwinBranches,
+            twinTrunkCount = twinTrunkCount,
+            startSegmentIndex = startSegmentIndex,
+            branchStartSegIdx = branchStartSegIdx,
+            isTailTipIncluded = isTailTipIncluded,
             widthScale = 0.78f,
-            tailTipExtendFactor = 1.4f,
+            tailTipExtendFactor = 0.88f,
             color = skin.secondaryColor.copy(alpha = 0.76f * shieldAlpha),
             waveModulation = true,
+            worldTime = worldTime,
         )
 
         // 5. Cylindrical upper-ridge specular volume tint
         val dorsalSheenColor = lerp(skin.primaryColor, skin.coreColor, 0.34f)
-        drawRibbonLayerForActiveGeometry(
+        drawRibbonGeometryLayer(
+            buffer = buffer,
             targetPath = buffer.innerBodyPath,
+            hasTwinBranches = hasTwinBranches,
+            twinTrunkCount = twinTrunkCount,
+            startSegmentIndex = startSegmentIndex,
+            branchStartSegIdx = branchStartSegIdx,
+            isTailTipIncluded = isTailTipIncluded,
             widthScale = 0.54f,
-            tailTipExtendFactor = 1.25f,
+            tailTipExtendFactor = 0.82f,
             color = dorsalSheenColor.copy(alpha = (if (isBoosting) 0.34f else 0.24f) * shieldAlpha),
         )
 
@@ -786,10 +929,16 @@ fun DrawScope.drawOrganicSnake(
         }
 
         // 7. Smoothly tapered central dorsal highlight ribbon
-        drawRibbonLayerForActiveGeometry(
+        drawRibbonGeometryLayer(
+            buffer = buffer,
             targetPath = buffer.corePath,
+            hasTwinBranches = hasTwinBranches,
+            twinTrunkCount = twinTrunkCount,
+            startSegmentIndex = startSegmentIndex,
+            branchStartSegIdx = branchStartSegIdx,
+            isTailTipIncluded = isTailTipIncluded,
             widthScale = if (isBoosting) 0.25f else 0.16f,
-            tailTipExtendFactor = 0.85f,
+            tailTipExtendFactor = 0.65f,
             color = skin.coreColor.copy(alpha = (if (isBoosting) 0.76f else 0.46f) * shieldAlpha),
         )
 
@@ -841,54 +990,57 @@ private fun DrawScope.drawTrailEffectsBack(
             val tailStartGlobal = (lastGlobal - 6.5f).coerceAtLeast(0f)
             val tailEndGlobal = lastGlobal.toFloat()
             val span = (tailEndGlobal - tailStartGlobal).coerceAtLeast(0.5f)
-            val steps = 12
-            val tailTipSample = buffer.sampleGlobalSpinePoint(lastGlobal.toFloat(), startSegmentIndex)
-            if (tailTipSample != null) {
+            val steps = 10
+            val pt = buffer.sampledPoint
+            if (buffer.sampleGlobalSpinePointInto(lastGlobal.toFloat(), startSegmentIndex, pt)) {
                 drawCircle(
                     color = skin.glowColor.copy(alpha = (if (isBoosting) 0.34f else 0.18f) * shieldAlpha),
                     radius = buffer.baseBodyRadius * (if (isBoosting) 2.25f else 1.75f),
-                    center = Offset(tailTipSample.x - tailTipSample.tx * buffer.baseBodyRadius * 1.4f, tailTipSample.y - tailTipSample.ty * buffer.baseBodyRadius * 1.4f),
+                    center = Offset(pt.x - pt.tx * buffer.baseBodyRadius * 1.4f, pt.y - pt.ty * buffer.baseBodyRadius * 1.4f),
                 )
             }
+            buffer.trailBackPath.reset()
+            var hasAnyArc = false
             for (side in -1..1 step 2) {
-                buffer.trailBackPath.reset()
                 var started = false
                 for (s in 0..steps) {
                     val u = s.toFloat() / steps
-                    val gp = tailStartGlobal + span * u
-                    val pt = buffer.sampleGlobalSpinePoint(gp, startSegmentIndex) ?: continue
+                    if (!buffer.sampleGlobalSpinePointInto(tailStartGlobal + span * u, startSegmentIndex, pt)) {
+                        continue
+                    }
                     val offset = pt.radius * (1.26f + 0.32f * u) * side
                     val wx = pt.x + pt.nx * offset
                     val wy = pt.y + pt.ny * offset
                     if (!started) {
                         buffer.trailBackPath.moveTo(wx, wy)
                         started = true
+                        hasAnyArc = true
                     } else {
                         buffer.trailBackPath.lineTo(wx, wy)
                     }
                 }
-                if (started) {
-                    drawPath(
-                        path = buffer.trailBackPath,
-                        color = skin.glowColor.copy(alpha = (0.34f * boostFactor * shieldAlpha).coerceAtMost(0.55f)),
-                        style = quantizedStroke((buffer.baseBodyRadius * 0.42f).coerceAtLeast(2.2f)),
-                    )
-                    drawPath(
-                        path = buffer.trailBackPath,
-                        color = skin.coreColor.copy(alpha = (0.24f * boostFactor * shieldAlpha).coerceAtMost(0.45f)),
-                        style = quantizedStroke((buffer.baseBodyRadius * 0.16f).coerceAtLeast(1.2f)),
-                    )
-                }
+            }
+            if (hasAnyArc) {
+                drawPath(
+                    path = buffer.trailBackPath,
+                    color = skin.glowColor.copy(alpha = (0.34f * boostFactor * shieldAlpha).coerceAtMost(0.55f)),
+                    style = quantizedStroke((buffer.baseBodyRadius * 0.42f).coerceAtLeast(2.2f)),
+                )
+                drawPath(
+                    path = buffer.trailBackPath,
+                    color = skin.coreColor.copy(alpha = (0.24f * boostFactor * shieldAlpha).coerceAtMost(0.45f)),
+                    style = quantizedStroke((buffer.baseBodyRadius * 0.16f).coerceAtLeast(1.2f)),
+                )
             }
         }
 
         TrailStyle.PLASMA_SPARKS -> {
-            val tailTip = buffer.sampleGlobalSpinePoint((lastGlobal - 1.5f).coerceAtLeast(0f), startSegmentIndex)
-            if (tailTip != null) {
+            val pt = buffer.sampledPoint
+            if (buffer.sampleGlobalSpinePointInto((lastGlobal - 1.5f).coerceAtLeast(0f), startSegmentIndex, pt)) {
                 drawCircle(
                     color = skin.glowColor.copy(alpha = 0.26f * boostFactor * shieldAlpha),
                     radius = buffer.baseBodyRadius * 2.1f,
-                    center = Offset(tailTip.x, tailTip.y),
+                    center = Offset(pt.x, pt.y),
                 )
             }
         }
@@ -941,12 +1093,12 @@ private fun DrawScope.drawTrailEffectsFront(
 
     when (trailStyle) {
         TrailStyle.CLASSIC_GLOW -> {
-            val tip = buffer.sampleGlobalSpinePoint((lastGlobal - 1.2f).coerceAtLeast(0f), startSegmentIndex)
-            if (tip != null && isBoosting) {
+            val pt = buffer.sampledPoint
+            if (isBoosting && buffer.sampleGlobalSpinePointInto((lastGlobal - 1.2f).coerceAtLeast(0f), startSegmentIndex, pt)) {
                 drawCircle(
                     color = skin.coreColor.copy(alpha = 0.24f * shieldAlpha),
                     radius = buffer.baseBodyRadius * 1.15f,
-                    center = Offset(tip.x, tip.y),
+                    center = Offset(pt.x, pt.y),
                 )
             }
         }
@@ -956,12 +1108,13 @@ private fun DrawScope.drawTrailEffectsFront(
             val arcEnd = lastGlobal.toFloat()
             val span = (arcEnd - arcStart).coerceAtLeast(0.5f)
             val timeAnim = if (isTrailCardPreview) 0.85f else worldTime
+            val pt = buffer.sampledPoint
 
             // 1. Primary and secondary jagged electric lightning filaments wrapping the tapered tail
             for (arcIdx in 0..1) {
                 buffer.trailFrontPath.reset()
                 var started = false
-                val segSteps = 14
+                val segSteps = 10
                 var tipAnchorX = 0f
                 var tipAnchorY = 0f
                 var tipTx = 1f
@@ -970,7 +1123,7 @@ private fun DrawScope.drawTrailEffectsFront(
                 var tipNy = 1f
                 for (s in 0..segSteps) {
                     val u = s.toFloat() / segSteps
-                    val pt = buffer.sampleGlobalSpinePoint(arcStart + span * u, startSegmentIndex) ?: continue
+                    if (!buffer.sampleGlobalSpinePointInto(arcStart + span * u, startSegmentIndex, pt)) continue
                     val seed = s * 2.13f + arcIdx * 4.7f + timeAnim * 13.5f
                     val kink = sin(seed) * 0.65f + cos(seed * 1.77f) * 0.45f
                     val envelope = sin((u * 0.85f + 0.10f) * PI.toFloat()).coerceAtLeast(0.25f)
@@ -1021,7 +1174,7 @@ private fun DrawScope.drawTrailEffectsFront(
             // 2. Scattered glowing plasma sparks & energetic dust particles around the tail tip
             for (p in 0..7) {
                 val fracFromStart = (0.38f + p * 0.088f).coerceAtMost(0.99f)
-                val pt = buffer.sampleGlobalSpinePoint(arcStart + span * fracFromStart, startSegmentIndex) ?: continue
+                if (!buffer.sampleGlobalSpinePointInto(arcStart + span * fracFromStart, startSegmentIndex, pt)) continue
                 val seed = p * 3.17f + timeAnim * (if (isTrailCardPreview) 0f else 5.5f)
                 val sideSign = if (p % 2 == 0) 1f else -1f
                 val dist = buffer.baseBodyRadius * (0.62f + 0.48f * abs(sin(seed * 1.4f))) * sideSign
@@ -1091,6 +1244,11 @@ private fun DrawScope.drawPulseRingHalfLayer(
     val distMedium = 3.3f * lengthScale
     val distSmallest = 1.5f * lengthScale
     val boostFactor = if (isBoosting) 1.18f else 1.0f
+    val pt = buffer.sampledPoint
+    val targetPath = if (isFrontPass) buffer.trailFrontPath else buffer.trailBackPath
+    val startAngle = if (isFrontPass) (PI / 2.0).toFloat() else (-PI / 2.0).toFloat()
+    val sweep = PI.toFloat()
+    val arcSteps = 8
 
     for (ringIdx in 0..2) {
         val distBack = when (ringIdx) {
@@ -1098,8 +1256,9 @@ private fun DrawScope.drawPulseRingHalfLayer(
             1 -> distMedium
             else -> distSmallest
         }
-        val pt = buffer.sampleGlobalSpinePoint((lastGlobal - distBack).coerceAtLeast(0f), startSegmentIndex)
-            ?: continue
+        if (!buffer.sampleGlobalSpinePointInto((lastGlobal - distBack).coerceAtLeast(0f), startSegmentIndex, pt)) {
+            continue
+        }
         val pulseAnim = if (isTrailCardPreview) 1f else (1f + 0.08f * sin(worldTime * 7.5f - ringIdx * 0.9f))
         val sizeRatio = when (ringIdx) {
             0 -> 1.48f
@@ -1113,11 +1272,7 @@ private fun DrawScope.drawPulseRingHalfLayer(
         val cosA = cos(ringAngle)
         val sinA = sin(ringAngle)
 
-        val targetPath = if (isFrontPass) buffer.trailFrontPath else buffer.trailBackPath
         targetPath.reset()
-        val arcSteps = 12
-        val startAngle = if (isFrontPass) (PI / 2.0).toFloat() else (-PI / 2.0).toFloat()
-        val sweep = PI.toFloat()
         for (s in 0..arcSteps) {
             val a = startAngle + sweep * (s.toFloat() / arcSteps)
             val lx = cos(a) * ringRx
@@ -1176,13 +1331,14 @@ private fun DrawScope.drawStarlightHelixLayer(
     val boostFactor = if (isBoosting) 1.24f else 1.0f
     val phaseDrift = if (isTrailCardPreview) 0f else (worldTime * 2.4f)
     val targetPath = if (isFrontPass) buffer.trailFrontPath else buffer.trailBackPath
+    val pt = buffer.sampledPoint
     targetPath.reset()
 
-    val steps = 28
+    val steps = 20
     var isDrawingSegment = false
     for (s in 0..steps) {
         val u = s.toFloat() / steps
-        val pt = buffer.sampleGlobalSpinePoint(startGlobal + span * u, startSegmentIndex) ?: continue
+        if (!buffer.sampleGlobalSpinePointInto(startGlobal + span * u, startSegmentIndex, pt)) continue
         val phi = u * 2.6f * PI.toFloat() - 2.1f - phaseDrift
         val zDepth = cos(phi)
         val inCurrentLayer = if (isFrontPass) zDepth >= -0.10f else zDepth <= 0.10f
@@ -1221,44 +1377,59 @@ private fun DrawScope.drawStarlightHelixLayer(
             style = quantizedStroke((threadStroke * 0.45f).coerceAtLeast(1.0f)),
         )
 
-        // 4-pointed neon stars + pinpoint starlight dust scattered gracefully around the tail weave
-        val starOffsetsU = floatArrayOf(0.24f, 0.48f, 0.62f, 0.86f, 0.97f)
-        val starLateralMult = floatArrayOf(-1.55f, 1.38f, -1.75f, 1.15f, -1.35f)
-        val starScale = floatArrayOf(0.55f, 0.38f, 0.48f, 0.34f, 0.62f)
+        // Batch all 5 4-pointed neon stars into a single Path draw sequence
         val starTwinkle = if (isTrailCardPreview) 0f else worldTime * 4.5f
-        for (idx in starOffsetsU.indices) {
-            val pt = buffer.sampleGlobalSpinePoint(startGlobal + span * starOffsetsU[idx], startSegmentIndex)
-                ?: continue
+        val starGlowColor = skin.glowColor.copy(alpha = 0.55f * shieldAlpha)
+        val starCoreColor = Color.White.copy(alpha = 0.94f * shieldAlpha)
+        val starHaloColor = starGlowColor.copy(alpha = starGlowColor.alpha * 0.55f)
+        val boostStarScale = if (isBoosting) 1.12f else 1.0f
+        targetPath.reset()
+        var hasStars = false
+        for (idx in STARLIGHT_STAR_OFFSETS_U.indices) {
+            if (!buffer.sampleGlobalSpinePointInto(startGlobal + span * STARLIGHT_STAR_OFFSETS_U[idx], startSegmentIndex, pt)) {
+                continue
+            }
             val forwardExtra = if (idx == 4) buffer.baseBodyRadius * 0.8f else 0f
-            val sx = pt.x + pt.nx * (buffer.baseBodyRadius * starLateralMult[idx]) + pt.tx * forwardExtra
-            val sy = pt.y + pt.ny * (buffer.baseBodyRadius * starLateralMult[idx]) + pt.ty * forwardExtra
+            val sx = pt.x + pt.nx * (buffer.baseBodyRadius * STARLIGHT_STAR_LATERAL_MULT[idx]) + pt.tx * forwardExtra
+            val sy = pt.y + pt.ny * (buffer.baseBodyRadius * STARLIGHT_STAR_LATERAL_MULT[idx]) + pt.ty * forwardExtra
             val pulse = 0.86f + 0.14f * cos(starTwinkle + idx * 1.3f)
-            val starR = buffer.baseBodyRadius * starScale[idx] * pulse * (if (isBoosting) 1.12f else 1.0f)
-            drawFourPointStar(
+            val starR = buffer.baseBodyRadius * STARLIGHT_STAR_SCALE[idx] * pulse * boostStarScale
+            drawCircle(
+                color = starHaloColor,
+                radius = starR * 1.15f,
                 center = Offset(sx, sy),
-                outerRadius = starR,
-                glowColor = skin.glowColor.copy(alpha = 0.55f * shieldAlpha),
-                coreColor = Color.White.copy(alpha = 0.94f * shieldAlpha),
-                reusablePath = buffer.trailFrontPath,
             )
+            appendFourPointStar(
+                centerX = sx,
+                centerY = sy,
+                outerRadius = starR,
+                targetPath = targetPath,
+            )
+            hasStars = true
+        }
+        if (hasStars) {
+            drawPath(path = targetPath, color = starGlowColor)
+            drawPath(path = targetPath, color = starCoreColor)
         }
 
         // Pinpoint shimmer dots along the weave & tail tip
+        val dotR = (buffer.baseBodyRadius * 0.11f).coerceAtLeast(1.2f)
+        val dotGlowColor = skin.glowColor.copy(alpha = 0.45f * shieldAlpha)
+        val dotCoreColor = Color.White.copy(alpha = 0.88f * shieldAlpha)
         for (dot in 0..6) {
             val dotU = (0.18f + dot * 0.13f).coerceAtMost(1.0f)
-            val pt = buffer.sampleGlobalSpinePoint(startGlobal + span * dotU, startSegmentIndex) ?: continue
+            if (!buffer.sampleGlobalSpinePointInto(startGlobal + span * dotU, startSegmentIndex, pt)) continue
             val sign = if ((dot and 1) == 0) 1f else -1f
             val lat = buffer.baseBodyRadius * (0.95f + (dot % 3) * 0.38f) * sign
             val dx = pt.x + pt.nx * lat + (if (dot == 6) pt.tx * buffer.baseBodyRadius * 1.1f else 0f)
             val dy = pt.y + pt.ny * lat + (if (dot == 6) pt.ty * buffer.baseBodyRadius * 1.1f else 0f)
-            val dotR = (buffer.baseBodyRadius * 0.11f).coerceAtLeast(1.2f)
             drawCircle(
-                color = skin.glowColor.copy(alpha = 0.45f * shieldAlpha),
+                color = dotGlowColor,
                 radius = dotR * 2.1f,
                 center = Offset(dx, dy),
             )
             drawCircle(
-                color = Color.White.copy(alpha = 0.88f * shieldAlpha),
+                color = dotCoreColor,
                 radius = dotR,
                 center = Offset(dx, dy),
             )
@@ -1277,32 +1448,78 @@ private fun DrawScope.drawStarlightHelixLayer(
     }
 }
 
-private fun DrawScope.drawFourPointStar(
-    center: Offset,
+private fun appendFourPointStar(
+    centerX: Float,
+    centerY: Float,
     outerRadius: Float,
-    glowColor: Color,
-    coreColor: Color,
-    reusablePath: Path,
+    targetPath: Path,
 ) {
     val inner = outerRadius * 0.28f
-    reusablePath.reset()
-    reusablePath.moveTo(center.x, center.y - outerRadius)
-    reusablePath.lineTo(center.x + inner, center.y - inner)
-    reusablePath.lineTo(center.x + outerRadius, center.y)
-    reusablePath.lineTo(center.x + inner, center.y + inner)
-    reusablePath.lineTo(center.x, center.y + outerRadius)
-    reusablePath.lineTo(center.x - inner, center.y + inner)
-    reusablePath.lineTo(center.x - outerRadius, center.y)
-    reusablePath.lineTo(center.x - inner, center.y - inner)
-    reusablePath.close()
+    targetPath.moveTo(centerX, centerY - outerRadius)
+    targetPath.lineTo(centerX + inner, centerY - inner)
+    targetPath.lineTo(centerX + outerRadius, centerY)
+    targetPath.lineTo(centerX + inner, centerY + inner)
+    targetPath.lineTo(centerX, centerY + outerRadius)
+    targetPath.lineTo(centerX - inner, centerY + inner)
+    targetPath.lineTo(centerX - outerRadius, centerY)
+    targetPath.lineTo(centerX - inner, centerY - inner)
+    targetPath.close()
+}
 
-    drawCircle(
-        color = glowColor.copy(alpha = glowColor.alpha * 0.55f),
-        radius = outerRadius * 1.15f,
-        center = center,
+private fun buildSculptedHeadContour(
+    path: Path,
+    headRadius: Float,
+    neckHalf: Float,
+    cheekHalf: Float,
+    backX: Float,
+    snoutTipX: Float,
+    scaleX: Float,
+    scaleY: Float,
+) {
+    path.reset()
+    val bx = backX * scaleX
+    val sx = snoutTipX * scaleX
+    val nHalf = neckHalf * scaleY
+    val cHalf = cheekHalf * scaleY
+    val templeX = headRadius * 0.12f * scaleX
+    val jawX = headRadius * 0.96f * scaleX
+    val jawHalf = headRadius * 0.73f * scaleY
+
+    path.moveTo(bx, -nHalf)
+    path.cubicTo(
+        -headRadius * 0.36f * scaleX,
+        -cHalf * 1.04f,
+        templeX,
+        -cHalf * 1.06f,
+        headRadius * 0.45f * scaleX,
+        -cHalf * 0.94f,
     )
-    drawPath(path = reusablePath, color = glowColor)
-    drawPath(path = reusablePath, color = coreColor)
+    path.cubicTo(
+        jawX,
+        -jawHalf,
+        sx,
+        -headRadius * 0.37f * scaleY,
+        sx,
+        0f,
+    )
+    path.cubicTo(
+        sx,
+        headRadius * 0.37f * scaleY,
+        jawX,
+        jawHalf,
+        headRadius * 0.45f * scaleX,
+        cHalf * 0.94f,
+    )
+    path.cubicTo(
+        templeX,
+        cHalf * 1.06f,
+        -headRadius * 0.36f * scaleX,
+        cHalf * 1.04f,
+        bx,
+        nHalf,
+    )
+    path.quadraticTo(bx - headRadius * 0.24f * scaleX, 0f, bx, -nHalf)
+    path.close()
 }
 
 /**
@@ -1320,58 +1537,10 @@ fun DrawScope.drawSculptedSnakeHead(
     isBoosting: Boolean,
     shieldAlpha: Float,
 ) {
-    val neckHalf = bodyRadius.coerceIn(headRadius * 0.72f, headRadius * 0.96f)
-    val cheekHalf = headRadius * 1.08f
-    val backX = -headRadius * 0.82f
+    val neckHalf = bodyRadius.coerceIn(headRadius * 0.80f, headRadius * 1.04f)
+    val cheekHalf = headRadius * 1.20f
+    val backX = -headRadius * 0.88f
     val snoutTipX = headRadius * 1.44f
-
-    fun buildOvalContour(path: Path, scaleX: Float, scaleY: Float) {
-        path.reset()
-        val bx = backX * scaleX
-        val sx = snoutTipX * scaleX
-        val nHalf = neckHalf * scaleY
-        val cHalf = cheekHalf * scaleY
-        val templeX = headRadius * 0.12f * scaleX
-        val jawX = headRadius * 0.96f * scaleX
-        val jawHalf = headRadius * 0.66f * scaleY
-
-        path.moveTo(bx, -nHalf)
-        path.cubicTo(
-            -headRadius * 0.35f * scaleX,
-            -cHalf * 1.04f,
-            templeX,
-            -cHalf * 1.06f,
-            headRadius * 0.45f * scaleX,
-            -cHalf * 0.94f,
-        )
-        path.cubicTo(
-            jawX,
-            -jawHalf,
-            sx,
-            -headRadius * 0.34f * scaleY,
-            sx,
-            0f,
-        )
-        path.cubicTo(
-            sx,
-            headRadius * 0.34f * scaleY,
-            jawX,
-            jawHalf,
-            headRadius * 0.45f * scaleX,
-            cHalf * 0.94f,
-        )
-        path.cubicTo(
-            templeX,
-            cHalf * 1.06f,
-            -headRadius * 0.35f * scaleX,
-            cHalf * 1.04f,
-            bx,
-            nHalf,
-        )
-        path.quadraticTo(bx - headRadius * 0.22f * scaleX, 0f, bx, -nHalf)
-        path.close()
-    }
-
     val deepHeadColor = lerp(skin.primaryColor, SpaceObsidian, 0.44f)
 
     withTransform({
@@ -1379,14 +1548,14 @@ fun DrawScope.drawSculptedSnakeHead(
         rotate(degrees = angleRadians * RAD_TO_DEG, pivot = Offset.Zero)
     }) {
         // Soft directional head halo
-        buildOvalContour(buffer.headPath, scaleX = 1.24f, scaleY = 1.32f)
+        buildSculptedHeadContour(buffer.headPath, headRadius, neckHalf, cheekHalf, backX, snoutTipX, 1.24f, 1.32f)
         drawPath(
             path = buffer.headPath,
             color = skin.glowColor.copy(alpha = (if (isBoosting) 0.40f else 0.24f) * shieldAlpha),
         )
 
         // Darkened outer jaw / rim shadow for 3D depth
-        buildOvalContour(buffer.headPath, scaleX = 1.0f, scaleY = 1.0f)
+        buildSculptedHeadContour(buffer.headPath, headRadius, neckHalf, cheekHalf, backX, snoutTipX, 1.0f, 1.0f)
         drawPath(
             path = buffer.headPath,
             color = deepHeadColor.copy(alpha = shieldAlpha),
@@ -1398,7 +1567,7 @@ fun DrawScope.drawSculptedSnakeHead(
         )
 
         // Sculpted main crown fill
-        buildOvalContour(buffer.headInnerPath, scaleX = 0.91f, scaleY = 0.87f)
+        buildSculptedHeadContour(buffer.headInnerPath, headRadius, neckHalf, cheekHalf, backX, snoutTipX, 0.91f, 0.87f)
         drawPath(
             path = buffer.headInnerPath,
             color = skin.primaryColor.copy(alpha = shieldAlpha),
@@ -1406,10 +1575,10 @@ fun DrawScope.drawSculptedSnakeHead(
 
         // Secondary brow & snout crest blend
         buffer.headInnerPath.reset()
-        buffer.headInnerPath.moveTo(-headRadius * 0.48f, -headRadius * 0.44f)
-        buffer.headInnerPath.quadraticTo(headRadius * 0.35f, -headRadius * 0.62f, headRadius * 1.18f, 0f)
-        buffer.headInnerPath.quadraticTo(headRadius * 0.35f, headRadius * 0.62f, -headRadius * 0.48f, headRadius * 0.44f)
-        buffer.headInnerPath.quadraticTo(-headRadius * 0.12f, 0f, -headRadius * 0.48f, -headRadius * 0.44f)
+        buffer.headInnerPath.moveTo(-headRadius * 0.48f, -headRadius * 0.49f)
+        buffer.headInnerPath.quadraticTo(headRadius * 0.35f, -headRadius * 0.69f, headRadius * 1.18f, 0f)
+        buffer.headInnerPath.quadraticTo(headRadius * 0.35f, headRadius * 0.69f, -headRadius * 0.48f, headRadius * 0.49f)
+        buffer.headInnerPath.quadraticTo(-headRadius * 0.12f, 0f, -headRadius * 0.48f, -headRadius * 0.49f)
         buffer.headInnerPath.close()
         drawPath(
             path = buffer.headInnerPath,
@@ -1418,9 +1587,9 @@ fun DrawScope.drawSculptedSnakeHead(
 
         // Subtle crown specular sheen
         buffer.headInnerPath.reset()
-        buffer.headInnerPath.moveTo(-headRadius * 0.20f, -headRadius * 0.22f)
-        buffer.headInnerPath.quadraticTo(headRadius * 0.45f, -headRadius * 0.32f, headRadius * 0.96f, 0f)
-        buffer.headInnerPath.quadraticTo(headRadius * 0.45f, headRadius * 0.32f, -headRadius * 0.20f, headRadius * 0.22f)
+        buffer.headInnerPath.moveTo(-headRadius * 0.20f, -headRadius * 0.25f)
+        buffer.headInnerPath.quadraticTo(headRadius * 0.45f, -headRadius * 0.36f, headRadius * 0.96f, 0f)
+        buffer.headInnerPath.quadraticTo(headRadius * 0.45f, headRadius * 0.36f, -headRadius * 0.20f, headRadius * 0.25f)
         buffer.headInnerPath.close()
         drawPath(
             path = buffer.headInnerPath,
@@ -1444,115 +1613,6 @@ fun DrawScope.drawSculptedSnakeHead(
         skin = skin,
         reusableVisorPath = buffer.visorPath,
     )
-}
-
-fun DrawScope.drawSnakeTrailSegment(
-    center: Offset,
-    radius: Float,
-    segmentIndex: Int,
-    totalSegments: Int,
-    skin: SnakeSkin,
-    trailStyle: TrailStyle,
-    isBoosting: Boolean,
-    worldTime: Float,
-    shieldAlpha: Float,
-) {
-    val boostFactor = if (isBoosting) 1.35f else 1.0f
-    when (trailStyle) {
-        TrailStyle.CLASSIC_GLOW -> {
-            drawCircle(
-                color = skin.glowColor.copy(
-                    alpha = (if (isBoosting) 0.28f else 0.14f) * shieldAlpha,
-                ),
-                radius = radius * (if (isBoosting) 1.78f else 1.48f),
-                center = center,
-            )
-        }
-
-        TrailStyle.PLASMA_SPARKS -> {
-            drawCircle(
-                color = skin.glowColor.copy(alpha = 0.22f * boostFactor * shieldAlpha),
-                radius = radius * 1.65f,
-                center = center,
-            )
-            if (segmentIndex % 2 == 0) {
-                val wobble = sin(worldTime * 11f + segmentIndex * 0.9f) * radius * 0.72f
-                val sparkAlpha = (0.45f + 0.35f * cos(worldTime * 8f + segmentIndex)) * shieldAlpha
-                drawCircle(
-                    color = skin.secondaryColor.copy(alpha = sparkAlpha.coerceIn(0f, 1f)),
-                    radius = radius * 0.32f * boostFactor,
-                    center = Offset(center.x + wobble, center.y - wobble * 0.55f),
-                )
-                drawCircle(
-                    color = Color.White.copy(alpha = (sparkAlpha * 0.7f).coerceIn(0f, 1f)),
-                    radius = radius * 0.16f * boostFactor,
-                    center = Offset(center.x - wobble * 0.65f, center.y + wobble * 0.45f),
-                )
-            }
-        }
-
-        TrailStyle.PULSE_RINGS -> {
-            drawCircle(
-                color = skin.glowColor.copy(alpha = 0.18f * shieldAlpha),
-                radius = radius * 1.55f,
-                center = center,
-            )
-            if (segmentIndex % 3 == 0 || segmentIndex == totalSegments - 1) {
-                val pulse = 0.85f + 0.28f * sin(worldTime * 9f - segmentIndex * 0.65f)
-                drawCircle(
-                    color = skin.secondaryColor.copy(alpha = (0.55f * boostFactor * shieldAlpha).coerceAtMost(0.9f)),
-                    radius = radius * 1.48f * pulse,
-                    center = center,
-                    style = quantizedStroke((radius * 0.20f).coerceAtLeast(1.8f)),
-                )
-            }
-        }
-
-        TrailStyle.STARLIGHT_RIBBON -> {
-            drawCircle(
-                color = skin.glowColor.copy(alpha = 0.22f * boostFactor * shieldAlpha),
-                radius = radius * 1.70f,
-                center = center,
-            )
-            if (segmentIndex % 3 == 1) {
-                val starR = radius * (if (isBoosting) 1.05f else 0.82f)
-                val phaseOffset = worldTime * 3.5f + segmentIndex * 0.5f
-                val starColor = Color.White.copy(alpha = 0.75f * shieldAlpha)
-                val dx1 = cos(phaseOffset) * starR
-                val dy1 = sin(phaseOffset) * starR
-                val dx2 = cos(phaseOffset + PI.toFloat() / 2f) * starR
-                val dy2 = sin(phaseOffset + PI.toFloat() / 2f) * starR
-                drawLine(
-                    color = starColor,
-                    start = Offset(center.x - dx1, center.y - dy1),
-                    end = Offset(center.x + dx1, center.y + dy1),
-                    strokeWidth = 1.8f,
-                    cap = StrokeCap.Round,
-                )
-                drawLine(
-                    color = starColor,
-                    start = Offset(center.x - dx2, center.y - dy2),
-                    end = Offset(center.x + dx2, center.y + dy2),
-                    strokeWidth = 1.8f,
-                    cap = StrokeCap.Round,
-                )
-            }
-        }
-
-        TrailStyle.TWIN_TAIL -> {
-            val forkOffset = radius * 0.55f
-            drawCircle(
-                color = skin.glowColor.copy(alpha = 0.24f * boostFactor * shieldAlpha),
-                radius = radius * 1.42f,
-                center = Offset(center.x, center.y - forkOffset),
-            )
-            drawCircle(
-                color = skin.glowColor.copy(alpha = 0.24f * boostFactor * shieldAlpha),
-                radius = radius * 1.42f,
-                center = Offset(center.x, center.y + forkOffset),
-            )
-        }
-    }
 }
 
 fun DrawScope.drawSnakeEyes(
@@ -1602,17 +1662,11 @@ fun DrawScope.drawSnakeEyes(
             drawCircle(color = Color(0xFFFFF3C4), radius = eyeRadius * 1.05f, center = rightEyePos)
             val perpAngle = angleRadians + (PI.toFloat() / 2f)
             val slitHalf = eyeRadius * 0.68f
-            listOf(leftEyePos, rightEyePos).forEach { eyePos ->
-                val cx = eyePos.x + lookDx * 0.8f
-                val cy = eyePos.y + lookDy * 0.8f
-                drawLine(
-                    color = Color(0xFF070B18),
-                    start = Offset(cx - cos(perpAngle) * slitHalf, cy - sin(perpAngle) * slitHalf),
-                    end = Offset(cx + cos(perpAngle) * slitHalf, cy + sin(perpAngle) * slitHalf),
-                    strokeWidth = (eyeRadius * 0.55f).coerceAtLeast(2.2f),
-                    cap = StrokeCap.Round,
-                )
-            }
+            val slitCos = cos(perpAngle) * slitHalf
+            val slitSin = sin(perpAngle) * slitHalf
+            val slitStroke = (eyeRadius * 0.55f).coerceAtLeast(2.2f)
+            drawPredatorSlitPupil(leftEyePos, lookDx, lookDy, slitCos, slitSin, slitStroke)
+            drawPredatorSlitPupil(rightEyePos, lookDx, lookDy, slitCos, slitSin, slitStroke)
         }
 
         EyeStyle.NEON_VISOR -> {
@@ -1657,27 +1711,55 @@ fun DrawScope.drawSnakeEyes(
             drawCircle(color = Color.White, radius = eyeRadius * 1.05f, center = leftEyePos)
             drawCircle(color = Color.White, radius = eyeRadius * 1.05f, center = rightEyePos)
             val starR = eyeRadius * 0.65f
-            listOf(leftEyePos, rightEyePos).forEach { eyePos ->
-                val cx = eyePos.x + lookDx * 0.7f
-                val cy = eyePos.y + lookDy * 0.7f
-                drawLine(
-                    color = skin.primaryColor,
-                    start = Offset(cx - starR, cy),
-                    end = Offset(cx + starR, cy),
-                    strokeWidth = 2.2f,
-                    cap = StrokeCap.Round,
-                )
-                drawLine(
-                    color = skin.primaryColor,
-                    start = Offset(cx, cy - starR),
-                    end = Offset(cx, cy + starR),
-                    strokeWidth = 2.2f,
-                    cap = StrokeCap.Round,
-                )
-                drawCircle(color = Color(0xFF070B18), radius = starR * 0.35f, center = Offset(cx, cy))
-            }
+            drawStarCorePupil(leftEyePos, lookDx, lookDy, starR, skin.primaryColor)
+            drawStarCorePupil(rightEyePos, lookDx, lookDy, starR, skin.primaryColor)
         }
     }
+}
+
+private fun DrawScope.drawPredatorSlitPupil(
+    eyePos: Offset,
+    lookDx: Float,
+    lookDy: Float,
+    slitCos: Float,
+    slitSin: Float,
+    strokeWidth: Float,
+) {
+    val cx = eyePos.x + lookDx * 0.8f
+    val cy = eyePos.y + lookDy * 0.8f
+    drawLine(
+        color = Color(0xFF070B18),
+        start = Offset(cx - slitCos, cy - slitSin),
+        end = Offset(cx + slitCos, cy + slitSin),
+        strokeWidth = strokeWidth,
+        cap = StrokeCap.Round,
+    )
+}
+
+private fun DrawScope.drawStarCorePupil(
+    eyePos: Offset,
+    lookDx: Float,
+    lookDy: Float,
+    starR: Float,
+    primaryColor: Color,
+) {
+    val cx = eyePos.x + lookDx * 0.7f
+    val cy = eyePos.y + lookDy * 0.7f
+    drawLine(
+        color = primaryColor,
+        start = Offset(cx - starR, cy),
+        end = Offset(cx + starR, cy),
+        strokeWidth = 2.2f,
+        cap = StrokeCap.Round,
+    )
+    drawLine(
+        color = primaryColor,
+        start = Offset(cx, cy - starR),
+        end = Offset(cx, cy + starR),
+        strokeWidth = 2.2f,
+        cap = StrokeCap.Round,
+    )
+    drawCircle(color = Color(0xFF070B18), radius = starR * 0.35f, center = Offset(cx, cy))
 }
 
 internal fun computePreviewSnakePositions(
@@ -1767,7 +1849,7 @@ fun CoordinatedTrailPreviewCanvas(
     val segmentCount = if (isTwin) 22 else 16
     val ribbonBuffer = remember { SnakeRibbonBuffer(initialCapacity = 32) }
 
-    Canvas(modifier = modifier) {
+    Canvas(modifier = modifier.graphicsLayer()) {
         val bodyRadius = bodyRadiusDp.toPx()
         ribbonBuffer.loadFromTrailCardWave(
             width = size.width,
@@ -1808,7 +1890,7 @@ fun CoordinatedEyePreviewCanvas(
     val segmentCount = 8
     val ribbonBuffer = remember { SnakeRibbonBuffer(initialCapacity = 16) }
 
-    Canvas(modifier = modifier) {
+    Canvas(modifier = modifier.graphicsLayer()) {
         val bodyRadius = bodyRadiusDp.toPx()
         val headRadius = headRadiusDp.toPx()
         ribbonBuffer.loadFromEyeCardNeck(

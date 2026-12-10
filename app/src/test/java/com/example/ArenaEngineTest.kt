@@ -2657,7 +2657,7 @@ class ArenaEngineTest {
         for (i in 0 until tailFactors.lastIndex) {
             assertTrue("Tail taper must increase strictly from tip toward body", tailFactors[i] < tailFactors[i + 1])
         }
-        assertTrue(tailFactors.first() in 0.10f..0.20f)
+        assertTrue("Rounded tail tip should stay within 0.26f..0.30f (got ${tailFactors.first()})", tailFactors.first() in 0.26f..0.30f)
         assertTrue(tailFactors.last() in 0.90f..0.99f)
 
         // 2. Arena segment loader populates finite unit normals and reuses backing arrays
@@ -2762,9 +2762,11 @@ class ArenaEngineTest {
         // 1. Catalog expanded cleanly to 17 total items (8 skins + 5 trails + 4 eyes)
         assertEquals(17, PlayerProgress().totalCatalogItemsCount)
 
-        // 2. Twin-tail splits last ~23% of snake segments visually without changing physical segments
-        val fullSplit = com.example.ui.components.computeTwinTailSplitIndex(totalSegments = 40, isTrailCardPreview = false)
-        assertTrue("Full snake twin split should cover rear ~20-25% (splitIdx=$fullSplit)", fullSplit in 30..32)
+        // 2. Twin-tail keeps a compact 5..9 segment fork in gameplay (even on 150-segment snakes)
+        val mediumSplit = com.example.ui.components.computeTwinTailSplitIndex(totalSegments = 40, isTrailCardPreview = false)
+        assertEquals(7, 40 - mediumSplit)
+        val longSnakeSplit = com.example.ui.components.computeTwinTailSplitIndex(totalSegments = 150, isTrailCardPreview = false)
+        assertEquals(9, 150 - longSnakeSplit)
 
         val cardSplit = com.example.ui.components.computeTwinTailSplitIndex(totalSegments = 22, isTrailCardPreview = true)
         assertTrue("Store card twin split should sit near center (splitIdx=$cardSplit)", cardSplit in 8..12)
@@ -2798,6 +2800,42 @@ class ArenaEngineTest {
             buffer.branchUpperYs[bLast] > buffer.branchLowerYs[bLast] + 20f ||
                 buffer.branchUpperYs[bLast] < buffer.branchLowerYs[bLast] - 20f,
         )
-        assertTrue("Twin branch radii must taper toward pointed tips", buffer.branchRadii[bLast] < buffer.branchRadii[0])
+        assertTrue("Twin branch radii must taper toward rounded tips", buffer.branchRadii[bLast] < buffer.branchRadii[0])
+        assertTrue(
+            "Twin branch tip multiplier must stay rounded in 0.26f..0.30f",
+            com.example.ui.components.computeTwinBranchRadiusMultiplier(1f) in 0.26f..0.30f,
+        )
+    }
+
+    @Test
+    fun snakeRibbonBuffer_growsWorkArraysAndMaintainsSafeCardPreviewCache() {
+        val buffer = com.example.ui.components.SnakeRibbonBuffer(initialCapacity = 16)
+        buffer.ensureCapacity(40)
+        assertTrue(buffer.workHalfWidths.size >= buffer.xs.size)
+        buffer.ensureBranchCapacity(48)
+        assertTrue(buffer.workBranchHalfWidths.size >= buffer.branchUpperXs.size)
+
+        // Non-twin trail preview reuses cached geometry without recomputation when size is unchanged
+        buffer.loadFromTrailCardWave(width = 640f, height = 152f, bodyRadius = 20f, isTwinTail = false, segmentCount = 16)
+        val cachedNormalX = buffer.normX[4]
+        buffer.normX[4] = 999f
+        buffer.loadFromTrailCardWave(width = 640f, height = 152f, bodyRadius = 20f, isTwinTail = false, segmentCount = 16)
+        assertEquals(999f, buffer.normX[4], 0.0001f)
+
+        // Twin-tail mutation sets radiiMutatedByTwin, ensuring fresh geometry if reused later
+        buffer.loadFromTrailCardWave(width = 640f, height = 152f, bodyRadius = 20f, isTwinTail = true, segmentCount = 22)
+        val split = com.example.ui.components.computeTwinTailSplitIndex(totalSegments = 22, isTrailCardPreview = true)
+        buffer.prepareTwinTailBranches(startSegmentIndex = 0, totalSegments = 22, splitGlobalIdx = split, maxSpread = 40f)
+        buffer.radii[0] = -123f
+        buffer.loadFromTrailCardWave(width = 640f, height = 152f, bodyRadius = 20f, isTwinTail = true, segmentCount = 22)
+        assertEquals(20f, buffer.radii[0], 0.01f)
+        assertNotEquals(999f, cachedNormalX)
+
+        // Eye card neck preview also hits cache on identical parameters
+        buffer.loadFromEyeCardNeck(width = 320f, height = 152f, bodyRadius = 20f, segmentCount = 8)
+        buffer.xs[2] = -777f
+        buffer.loadFromEyeCardNeck(width = 320f, height = 152f, bodyRadius = 20f, segmentCount = 8)
+        assertEquals(-777f, buffer.xs[2], 0.0001f)
     }
 }
+

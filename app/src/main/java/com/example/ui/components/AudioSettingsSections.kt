@@ -40,6 +40,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -78,7 +79,7 @@ internal fun MusicLibrarySection(
     onSkipToNextTrack: (AudioScene) -> Unit,
 ) {
     val isWhiteHub = LocalIsWhiteHub.current
-    var editingScene by remember { mutableStateOf(AudioScene.HUB) }
+    var editingScene by rememberSaveable { mutableStateOf(AudioScene.HUB) }
     val activeSelectedTrack = if (editingScene == AudioScene.HUB) hubMusicTrack else arenaMusicTrack
     val containerBg = MaterialTheme.colorScheme.background.copy(alpha = if (isWhiteHub) 0.84f else 0.54f)
     val containerBorder = if (isMusicEnabled) {

@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
@@ -56,6 +57,7 @@ fun MiniMap(
     val miniMapDescription = stringResource(R.string.hud_minimap_cd)
     val normX = (playerX / arenaWidth.coerceAtLeast(1f)).coerceIn(0f, 1f)
     val normY = (playerY / arenaHeight.coerceAtLeast(1f)).coerceIn(0f, 1f)
+    val pointerPath = remember { Path() }
 
     Box(
         modifier = modifier
@@ -171,12 +173,11 @@ fun MiniMap(
             val rightX = px + cos(playerAngleRadians - 2.45f) * 5.2f
             val rightY = py + sin(playerAngleRadians - 2.45f) * 5.2f
 
-            val pointerPath = Path().apply {
-                moveTo(tipX, tipY)
-                lineTo(leftX, leftY)
-                lineTo(rightX, rightY)
-                close()
-            }
+            pointerPath.reset()
+            pointerPath.moveTo(tipX, tipY)
+            pointerPath.lineTo(leftX, leftY)
+            pointerPath.lineTo(rightX, rightY)
+            pointerPath.close()
             drawPath(path = pointerPath, color = Color.White)
             drawCircle(
                 color = accentColor,
