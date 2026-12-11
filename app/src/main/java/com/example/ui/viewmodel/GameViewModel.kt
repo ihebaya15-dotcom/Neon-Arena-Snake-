@@ -878,6 +878,7 @@ class GameViewModel(
             SoundCue.GAME_OVER -> 650L
             SoundCue.ELIMINATION -> 460L
             SoundCue.BOOSTER_COLLECT,
+            SoundCue.PHASE_SHIFT_ACTIVATE,
             SoundCue.CHALLENGE_CLAIM,
             -> 420L
             SoundCue.BOOST_IGNITION -> 260L
@@ -902,6 +903,7 @@ class GameViewModel(
             if (hapticsEnabled) {
                 val haptic = when (cue) {
                     SoundCue.BOOSTER_COLLECT,
+                    SoundCue.PHASE_SHIFT_ACTIVATE,
                     SoundCue.BOOST_IGNITION,
                     SoundCue.BOOST_BLOCKED,
                     -> HapticCue.LIGHT
@@ -914,6 +916,7 @@ class GameViewModel(
                     SoundCue.STORE_PURCHASE,
                     SoundCue.CHALLENGE_CLAIM,
                     SoundCue.WALL_PROXIMITY,
+                    SoundCue.PHASE_SHIFT_WARNING,
                     -> null
                 }
                 if (haptic != null) {

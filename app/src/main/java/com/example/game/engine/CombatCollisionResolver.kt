@@ -26,7 +26,7 @@ class CombatCollisionResolver {
 
         for (i in snakes.indices) {
             val attacker = snakes[i]
-            if (!attacker.isAlive || attacker.spawnProtectionSec > 0f) continue
+            if (!attacker.isAlive || attacker.spawnProtectionSec > 0f || attacker.isPhaseIntangible) continue
 
             val queryRadius = attacker.headRadius + 46f
             nearbyEnemiesBuffer.clear()
@@ -38,7 +38,8 @@ class CombatCollisionResolver {
             ) { candidate ->
                 if (candidate.id != attacker.id &&
                     candidate.isAlive &&
-                    candidate.spawnProtectionSec <= 0f
+                    candidate.spawnProtectionSec <= 0f &&
+                    !candidate.isPhaseIntangible
                 ) {
                     nearbyEnemiesBuffer.add(candidate)
                 }
@@ -91,5 +92,81 @@ class CombatCollisionResolver {
                 outEliminations.add(elimination)
             }
         }
+    }
+
+    fun isSnakeOverlappingEnemy(
+        snake: SnakeEntity,
+        spatialGrid: ArenaSpatialGrid,
+        hitboxMarginScale: Float = 0.92f,
+        allSnakes: List<SnakeEntity> = emptyList(),
+    ): Boolean {
+        if (!snake.isAlive || snake.spawnProtectionSec > 0f || snake.segments.isEmpty()) return false
+
+        val queryRadius = snake.headRadius + 52f
+        nearbyEnemiesBuffer.clear()
+        spatialGrid.forEachSnakeInBounds(
+            minX = snake.headX - queryRadius,
+            minY = snake.headY - queryRadius,
+            maxX = snake.headX + queryRadius,
+            maxY = snake.headY + queryRadius,
+        ) { candidate ->
+            if (candidate.id != snake.id &&
+                candidate.isAlive &&
+                candidate.spawnProtectionSec <= 0f
+            ) {
+                nearbyEnemiesBuffer.add(candidate)
+            }
+        }
+
+        for (eIdx in nearbyEnemiesBuffer.indices) {
+            val enemy = nearbyEnemiesBuffer[eIdx]
+            val enemySegments = enemy.segments
+            if (enemySegments.isEmpty()) continue
+
+            val headDx = snake.headX - enemy.headX
+            val headDy = snake.headY - enemy.headY
+            val headThreshold = (snake.headRadius + enemy.headRadius) * hitboxMarginScale
+            if (headDx * headDx + headDy * headDy <= headThreshold * headThreshold) {
+                return true
+            }
+
+            for (segIdx in 1 until enemySegments.size) {
+                val seg = enemySegments[segIdx]
+                val tailProgress = (enemySegments.lastIndex - segIdx).coerceAtMost(5) / 5f
+                val taper = 0.56f + 0.44f * tailProgress
+                val segRadius = enemy.bodyRadius * taper
+                val threshold = (snake.headRadius + segRadius) * hitboxMarginScale
+
+                val dx = snake.headX - seg.x
+                val dy = snake.headY - seg.y
+                if (dx * dx + dy * dy <= threshold * threshold) {
+                    return true
+                }
+            }
+        }
+
+        // Also check whether any enemy snake head is currently overlapping this snake's body segments
+        // so both snakes finish crossing safely without sudden elimination on phase expiry.
+        val ownSegments = snake.segments
+        if (allSnakes.isNotEmpty() && ownSegments.size > 1) {
+            for (sIdx in allSnakes.indices) {
+                val enemy = allSnakes[sIdx]
+                if (enemy.id == snake.id || !enemy.isAlive || enemy.spawnProtectionSec > 0f) continue
+                for (segIdx in 1 until ownSegments.size) {
+                    val seg = ownSegments[segIdx]
+                    val tailProgress = (ownSegments.lastIndex - segIdx).coerceAtMost(5) / 5f
+                    val taper = 0.56f + 0.44f * tailProgress
+                    val segRadius = snake.bodyRadius * taper
+                    val threshold = (enemy.headRadius + segRadius) * hitboxMarginScale
+
+                    val dx = enemy.headX - seg.x
+                    val dy = enemy.headY - seg.y
+                    if (dx * dx + dy * dy <= threshold * threshold) {
+                        return true
+                    }
+                }
+            }
+        }
+        return false
     }
 }

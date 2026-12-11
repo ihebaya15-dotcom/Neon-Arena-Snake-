@@ -1,5 +1,7 @@
 package com.example.game.engine
 
+import com.example.game.model.ArenaBoosterPickup
+import com.example.game.model.ArenaBoosterType
 import com.example.game.model.ArenaConfig
 import com.example.game.model.BotDifficulty
 import com.example.game.model.BotPersonality
@@ -73,17 +75,18 @@ class BotAiController(
             wallEscapeTimerSec > 0f
 
         if (!shouldReevaluate) {
-            val boostActive = boostHoldTimerSec > 0f
+            val boostActive = boostHoldTimerSec > 0f || (snake.isFreeTurboActive && !nearBoundaryNow)
             if (cachedInput.isBoostActive != boostActive) {
                 cachedInput = cachedInput.copy(isBoostActive = boostActive)
             }
             return cachedInput
         }
 
+        val isPhaseIntangible = snake.isPhaseIntangible
         val lookAhead = if (snake.isBoosting) 380f else 260f
-        evaluateForwardDangerRays(snake, world, lookAhead)
+        evaluateForwardDangerRays(snake, world, lookAhead, ignoreSnakeBodies = isPhaseIntangible)
 
-        // Priority 0: Smooth Wall & Corner Repulsion + Boost Suppression (all difficulties)
+        // Priority 0: Smooth Wall & Corner Repulsion + Boost Suppression (all difficulties, overrides FREE_TURBO)
         val wallEscapeInput = tryWallAndCornerEscape(snake, world)
         if (wallEscapeInput != null) {
             cachedInput = wallEscapeInput
@@ -117,7 +120,7 @@ class BotAiController(
                 min(rayWallClearances[1], rayWallClearances[2]) < 0.60f
 
             if (wallInFront) {
-                // Never boost near walls or corners: halving turn radius prevents wall slams
+                // Never boost near walls or corners (even with FREE_TURBO): halving turn radius prevents wall slams
                 boostHoldTimerSec = 0f
             } else if (raySnakeClearances[0] < 0.44f && canAffordBoost(snake, reserveSegments = 6)) {
                 boostHoldTimerSec = max(boostHoldTimerSec, 0.25f * difficulty.boostDurationScale)
@@ -125,15 +128,30 @@ class BotAiController(
                 // Trim offensive boost hold when swerving around an obstacle
                 boostHoldTimerSec = 0.20f
             }
+            val dodgeBoostActive = !wallInFront && (boostHoldTimerSec > 0f || snake.isFreeTurboActive)
             cachedInput = ControlInput(
                 vectorX = cos(escapeAngle),
                 vectorY = sin(escapeAngle),
-                isBoostActive = boostHoldTimerSec > 0f,
+                isBoostActive = dodgeBoostActive,
             )
             return cachedInput
         }
 
-        // Priority 2: Personality Tactical Combat / High-Value Loot
+        // Priority 2: Safe Arena Booster Seeking + Personality Tactical Combat
+        val maxBoosterRange = boosterSeekRangeFor(personality, difficulty)
+        if (personality == BotPersonality.SCAVENGER) {
+            trySeekNearbyBooster(snake, world, maxBoosterRange)?.let {
+                cachedInput = it
+                return cachedInput
+            }
+        } else {
+            val closeBoosterLimit = min(maxBoosterRange, 430f)
+            trySeekNearbyBooster(snake, world, closeBoosterLimit)?.let {
+                cachedInput = it
+                return cachedInput
+            }
+        }
+
         val hunterRangeBonus = if (personality == BotPersonality.HUNTER && world.playerRank in 1..3) {
             difficulty.topThreeInterceptRangeBonus
         } else {
@@ -158,6 +176,13 @@ class BotAiController(
             return cachedInput
         }
 
+        if (personality != BotPersonality.SCAVENGER) {
+            trySeekNearbyBooster(snake, world, maxBoosterRange)?.let {
+                cachedInput = it
+                return cachedInput
+            }
+        }
+
         // Priority 3: Weighted Food & Loot Seeking
         val foodInput = seekBestFood(snake, world)
         if (foodInput != null) {
@@ -165,12 +190,13 @@ class BotAiController(
             return cachedInput
         }
 
-        // Fallback: Smooth inward-biased cruise
+        // Fallback: Smooth inward-biased cruise (turbo free when safely in open arena)
         val centerBiasAngle = computeInwardCruiseAngle(snake, world) + wanderAngleOffset
+        val openCruiseTurbo = snake.isFreeTurboActive && !nearBoundaryNow && rayWallClearances[0] > 0.76f
         cachedInput = ControlInput(
             vectorX = cos(centerBiasAngle),
             vectorY = sin(centerBiasAngle),
-            isBoostActive = boostHoldTimerSec > 0f,
+            isBoostActive = boostHoldTimerSec > 0f || openCruiseTurbo,
         )
         return cachedInput
     }
@@ -261,7 +287,7 @@ class BotAiController(
             if (committedEscapeTurnSign == 0) {
                 val leftSnakeScore = raySnakeClearances[3] + raySnakeClearances[5]
                 val rightSnakeScore = raySnakeClearances[4] + raySnakeClearances[6]
-                committedEscapeTurnSign = if (abs(leftSnakeScore - rightSnakeScore) > 0.12f) {
+                committedEscapeTurnSign = if (!snake.isPhaseIntangible && abs(leftSnakeScore - rightSnakeScore) > 0.12f) {
                     if (leftSnakeScore > rightSnakeScore) -1 else 1
                 } else {
                     val toCenterX = world.arenaWidth * 0.5f - snake.headX
@@ -282,12 +308,16 @@ class BotAiController(
                 val wallAlignment = cx * normRepelX + cy * normRepelY
                 if (wallAlignment < 0.38f) continue
 
-                val snakeClear = computeDirectionalSnakeClearance(
-                    snake = snake,
-                    dirX = cx,
-                    dirY = cy,
-                    checkDist = 230f,
-                )
+                val snakeClear = if (snake.isPhaseIntangible) {
+                    1f
+                } else {
+                    computeDirectionalSnakeClearance(
+                        snake = snake,
+                        dirX = cx,
+                        dirY = cy,
+                        checkDist = 230f,
+                    )
+                }
                 val score = snakeClear * 1.15f + wallAlignment * 0.45f
                 if (score > bestScore) {
                     bestScore = score
@@ -342,6 +372,7 @@ class BotAiController(
         snake: SnakeEntity,
         world: ArenaWorldView,
         lookAhead: Float,
+        ignoreSnakeBodies: Boolean = false,
     ) {
         val headX = snake.headX
         val headY = snake.headY
@@ -353,9 +384,11 @@ class BotAiController(
         val maxY = headY + lookAhead
 
         nearbySnakesBuffer.clear()
-        world.spatialGrid.forEachSnakeInBounds(minX, minY, maxX, maxY) { other ->
-            if (other.id != snake.id && other.isAlive && other.spawnProtectionSec <= 0f) {
-                nearbySnakesBuffer.add(other)
+        if (!ignoreSnakeBodies) {
+            world.spatialGrid.forEachSnakeInBounds(minX, minY, maxX, maxY) { other ->
+                if (other.id != snake.id && other.isAlive && other.spawnProtectionSec <= 0f) {
+                    nearbySnakesBuffer.add(other)
+                }
             }
         }
 
@@ -382,28 +415,30 @@ class BotAiController(
                 if (d < minWallDist) minWallDist = d.coerceAtLeast(0f)
             }
 
-            // Enemy snake body segment ray-cast
-            for (sIdx in nearbySnakesBuffer.indices) {
-                val other = nearbySnakesBuffer[sIdx]
-                val hitBuffer = snake.headRadius + other.bodyRadius + 30f
-                val hitBufferSq = hitBuffer * hitBuffer
-                val segments = other.segments
-                val step = if (segments.size > 40) 2 else 1
+            // Enemy snake body segment ray-cast (skipped while PHASE_SHIFT is active)
+            if (!ignoreSnakeBodies) {
+                for (sIdx in nearbySnakesBuffer.indices) {
+                    val other = nearbySnakesBuffer[sIdx]
+                    val hitBuffer = snake.headRadius + other.bodyRadius + 30f
+                    val hitBufferSq = hitBuffer * hitBuffer
+                    val segments = other.segments
+                    val step = if (segments.size > 40) 2 else 1
 
-                var segIdx = 0
-                while (segIdx < segments.size) {
-                    val seg = segments[segIdx]
-                    val toSegX = seg.x - headX
-                    val toSegY = seg.y - headY
-                    val proj = toSegX * rx + toSegY * ry
-                    if (proj > 0f && proj < minSnakeDist) {
-                        val perpX = toSegX - rx * proj
-                        val perpY = toSegY - ry * proj
-                        if (perpX * perpX + perpY * perpY <= hitBufferSq) {
-                            minSnakeDist = proj
+                    var segIdx = 0
+                    while (segIdx < segments.size) {
+                        val seg = segments[segIdx]
+                        val toSegX = seg.x - headX
+                        val toSegY = seg.y - headY
+                        val proj = toSegX * rx + toSegY * ry
+                        if (proj > 0f && proj < minSnakeDist) {
+                            val perpX = toSegX - rx * proj
+                            val perpY = toSegY - ry * proj
+                            if (perpX * perpX + perpY * perpY <= hitBufferSq) {
+                                minSnakeDist = proj
+                            }
                         }
+                        segIdx += step
                     }
-                    segIdx += step
                 }
             }
 
@@ -415,6 +450,100 @@ class BotAiController(
         }
     }
 
+    private fun boosterSeekRangeFor(
+        personality: BotPersonality,
+        difficulty: BotDifficulty,
+    ): Float = when (difficulty) {
+        BotDifficulty.EASY -> EASY_BOOSTER_SEEK_RANGE
+        BotDifficulty.MEDIUM -> when (personality) {
+            BotPersonality.SCAVENGER -> 680f
+            BotPersonality.HUNTER -> 600f
+            BotPersonality.TACTICIAN -> 500f
+        }
+        BotDifficulty.HARD -> when (personality) {
+            BotPersonality.SCAVENGER -> 860f
+            BotPersonality.HUNTER -> 760f
+            BotPersonality.TACTICIAN -> 620f
+        }
+    }
+
+    private fun trySeekNearbyBooster(
+        snake: SnakeEntity,
+        world: ArenaWorldView,
+        maxRange: Float,
+    ): ControlInput? {
+        val boosters = world.boosters
+        if (boosters.isEmpty() || maxRange <= 0f) return null
+
+        var bestBooster: ArenaBoosterPickup? = null
+        var bestScore = 0f
+        var bestDist = maxRange
+
+        for (i in boosters.indices) {
+            val booster = boosters[i]
+            if (booster.isCollected || booster.remainingLifeSec <= 0.35f) continue
+            if (isPointInCornerOrWallHazard(booster.x, booster.y, world)) continue
+            if (snake.remainingBoosterSeconds(booster.type) > booster.type.durationSec * 0.45f) continue
+
+            val dx = booster.x - snake.headX
+            val dy = booster.y - snake.headY
+            val dist = hypot(dx, dy)
+            if (dist > maxRange) continue
+
+            val angle = atan2(dy, dx)
+            if (!isAngleSafe(snake, angle)) continue
+
+            val typeWeight = when (personality) {
+                BotPersonality.HUNTER -> when (booster.type) {
+                    ArenaBoosterType.FREE_TURBO -> 1.45f
+                    ArenaBoosterType.PHASE_SHIFT -> 1.38f
+                    ArenaBoosterType.SCORE_2X -> 1.25f
+                    ArenaBoosterType.MAGNET -> 1.05f
+                }
+                BotPersonality.SCAVENGER -> when (booster.type) {
+                    ArenaBoosterType.MAGNET -> 1.45f
+                    ArenaBoosterType.FREE_TURBO -> 1.30f
+                    ArenaBoosterType.PHASE_SHIFT -> 1.24f
+                    ArenaBoosterType.SCORE_2X -> 1.20f
+                }
+                BotPersonality.TACTICIAN -> when (booster.type) {
+                    ArenaBoosterType.PHASE_SHIFT -> 1.42f
+                    ArenaBoosterType.FREE_TURBO -> 1.35f
+                    ArenaBoosterType.MAGNET -> 1.25f
+                    ArenaBoosterType.SCORE_2X -> 1.15f
+                }
+            }
+            val score = (typeWeight * 500f) / (dist + 60f)
+            if (score > bestScore) {
+                bestScore = score
+                bestBooster = booster
+                bestDist = dist
+            }
+        }
+
+        val target = bestBooster ?: return null
+        val angle = atan2(target.y - snake.headY, target.x - snake.headX)
+        val nearBoundary = isNearBoundary(snake, world)
+        val sprintDist = if (difficulty == BotDifficulty.HARD) 460f else 360f
+        if (!nearBoundary &&
+            rayWallClearances[0] > 0.78f &&
+            difficulty != BotDifficulty.EASY &&
+            bestDist < sprintDist &&
+            canAffordBoost(snake, reserveSegments = 6)
+        ) {
+            boostHoldTimerSec = max(boostHoldTimerSec, 0.30f * difficulty.boostDurationScale)
+        }
+        val useBoost = !nearBoundary &&
+            rayWallClearances[0] > 0.74f &&
+            (boostHoldTimerSec > 0f || snake.isFreeTurboActive)
+
+        return ControlInput(
+            vectorX = cos(angle),
+            vectorY = sin(angle),
+            isBoostActive = useBoost,
+        )
+    }
+
     private fun tryHunterIntercept(
         snake: SnakeEntity,
         world: ArenaWorldView,
@@ -422,7 +551,9 @@ class BotAiController(
         baseTargetRange: Float = difficulty.senseRadius,
         maxTargetRange: Float = baseTargetRange,
     ): ControlInput? {
-        if (snake.segments.size < ArenaConfig.MIN_BOOST_SEGMENT_COUNT + difficulty.minBoostSpareSegments) {
+        if (!snake.isFreeTurboActive &&
+            snake.segments.size < ArenaConfig.MIN_BOOST_SEGMENT_COUNT + difficulty.minBoostSpareSegments
+        ) {
             return null
         }
         var bestTarget: SnakeEntity? = null
@@ -483,12 +614,14 @@ class BotAiController(
         } else {
             1f
         }
-        val boostEngageDistance = 540f * difficulty.interceptRangeFactor * targetRangeBonus
-        if (!isNearBoundary(snake, world) &&
+        val freeTurboScale = if (snake.isFreeTurboActive) 1.4f else 1f
+        val boostEngageDistance = 540f * difficulty.interceptRangeFactor * targetRangeBonus * freeTurboScale
+        val nearBoundary = isNearBoundary(snake, world)
+        if (!nearBoundary &&
             bestActualDist < boostEngageDistance &&
             canAffordBoost(snake, reserveSegments = difficulty.minBoostSpareSegments)
         ) {
-            val holdDurationSec = if (snake.segments.size >= ArenaConfig.MIN_BOOST_SEGMENT_COUNT + 12) {
+            val holdDurationSec = if (snake.segments.size >= ArenaConfig.MIN_BOOST_SEGMENT_COUNT + 12 || snake.isFreeTurboActive) {
                 val span = (difficulty.hunterMaxBoostHoldSec - difficulty.hunterMinBoostHoldSec)
                     .coerceAtLeast(0f)
                 difficulty.hunterMinBoostHoldSec + random.nextFloat() * span
@@ -498,15 +631,17 @@ class BotAiController(
             boostHoldTimerSec = max(boostHoldTimerSec, holdDurationSec)
         }
 
+        val useBoost = !nearBoundary && (boostHoldTimerSec > 0f || snake.isFreeTurboActive)
         return ControlInput(
             vectorX = cos(desiredAngle),
             vectorY = sin(desiredAngle),
-            isBoostActive = boostHoldTimerSec > 0f,
+            isBoostActive = useBoost,
         )
     }
 
     private fun tryScavengerLootRush(snake: SnakeEntity, world: ArenaWorldView): ControlInput? {
-        world.spatialGrid.queryFoodInRadius(snake.headX, snake.headY, 520f, foodQueryBuffer)
+        val searchRadius = if (snake.isMagnetBoosterActive) 620f else 520f
+        world.spatialGrid.queryFoodInRadius(snake.headX, snake.headY, searchRadius, foodQueryBuffer)
         var bestOrb: FoodOrb? = null
         var bestScore = 0f
 
@@ -527,38 +662,43 @@ class BotAiController(
         val targetOrb = bestOrb ?: return null
         val angle = atan2(targetOrb.y - snake.headY, targetOrb.x - snake.headX)
         val dist = hypot(targetOrb.x - snake.headX, targetOrb.y - snake.headY)
+        val nearBoundary = isNearBoundary(snake, world)
 
-        if (!isNearBoundary(snake, world) &&
+        if (!nearBoundary &&
             rayWallClearances[0] > 0.78f &&
-            dist < 350f &&
+            (dist < 350f || snake.isFreeTurboActive) &&
             canAffordBoost(snake, reserveSegments = 8)
         ) {
             boostHoldTimerSec = max(boostHoldTimerSec, 0.30f * difficulty.boostDurationScale)
         }
 
+        val useBoost = !nearBoundary && rayWallClearances[0] > 0.74f && (boostHoldTimerSec > 0f || snake.isFreeTurboActive)
         return ControlInput(
             vectorX = cos(angle),
             vectorY = sin(angle),
-            isBoostActive = boostHoldTimerSec > 0f,
+            isBoostActive = useBoost,
         )
     }
 
     private fun tryTacticianManeuver(snake: SnakeEntity, world: ArenaWorldView): ControlInput? {
-        // If an enemy head is charging closely behind/beside us, break sharply toward clear space
-        for (i in nearbySnakesBuffer.indices) {
-            val other = nearbySnakesBuffer[i]
-            val dist = hypot(other.headX - snake.headX, other.headY - snake.headY)
-            if (dist < 220f && other.isBoosting) {
-                val awayAngle = atan2(snake.headY - other.headY, snake.headX - other.headX)
-                if (isAngleSafe(snake, awayAngle)) {
-                    if (!isNearBoundary(snake, world) && canAffordBoost(snake, reserveSegments = 6)) {
-                        boostHoldTimerSec = max(boostHoldTimerSec, 0.25f * difficulty.boostDurationScale)
+        val nearBoundary = isNearBoundary(snake, world)
+        // If an enemy head is charging closely behind/beside us while solid, break sharply toward clear space
+        if (!snake.isPhaseIntangible) {
+            for (i in nearbySnakesBuffer.indices) {
+                val other = nearbySnakesBuffer[i]
+                val dist = hypot(other.headX - snake.headX, other.headY - snake.headY)
+                if (dist < 220f && other.isBoosting) {
+                    val awayAngle = atan2(snake.headY - other.headY, snake.headX - other.headX)
+                    if (isAngleSafe(snake, awayAngle)) {
+                        if (!nearBoundary && canAffordBoost(snake, reserveSegments = 6)) {
+                            boostHoldTimerSec = max(boostHoldTimerSec, 0.25f * difficulty.boostDurationScale)
+                        }
+                        return ControlInput(
+                            vectorX = cos(awayAngle),
+                            vectorY = sin(awayAngle),
+                            isBoostActive = !nearBoundary && (boostHoldTimerSec > 0f || snake.isFreeTurboActive),
+                        )
                     }
-                    return ControlInput(
-                        vectorX = cos(awayAngle),
-                        vectorY = sin(awayAngle),
-                        isBoostActive = boostHoldTimerSec > 0f,
-                    )
                 }
             }
         }
@@ -574,10 +714,13 @@ class BotAiController(
     }
 
     private fun seekBestFood(snake: SnakeEntity, world: ArenaWorldView): ControlInput? {
-        world.spatialGrid.queryFoodInRadius(snake.headX, snake.headY, 390f, foodQueryBuffer)
+        val hasMagnet = snake.isMagnetBoosterActive
+        val queryRadius = if (hasMagnet) 540f else 390f
+        world.spatialGrid.queryFoodInRadius(snake.headX, snake.headY, queryRadius, foodQueryBuffer)
         var bestOrb: FoodOrb? = null
         var bestScore = -1f
 
+        val clusterRadiusSq = (ArenaConfig.MAGNET_BOOSTER_RADIUS * 0.70f).let { it * it }
         for (i in foodQueryBuffer.indices) {
             val orb = foodQueryBuffer[i]
             if (orb.isConsumed) continue
@@ -591,7 +734,24 @@ class BotAiController(
             val angleDiff = abs(normalizeAngle(angleToOrb - snake.angleRadians))
             val headingBonus = 1.25f - (angleDiff / PI.toFloat()) * 0.45f
             val lootWeight = if (orb.isLootDrop) 2.6f else 1.0f
-            val score = (orb.points * lootWeight * headingBonus) / (dist + 45f)
+            val clusterBonus = if (hasMagnet) {
+                var neighborCount = 0
+                for (j in foodQueryBuffer.indices) {
+                    if (j == i) continue
+                    val nOrb = foodQueryBuffer[j]
+                    if (nOrb.isConsumed) continue
+                    val ndx = nOrb.x - orb.x
+                    val ndy = nOrb.y - orb.y
+                    if (ndx * ndx + ndy * ndy <= clusterRadiusSq) {
+                        neighborCount++
+                        if (neighborCount >= 5) break
+                    }
+                }
+                1.0f + neighborCount * 0.25f
+            } else {
+                1.0f
+            }
+            val score = (orb.points * lootWeight * headingBonus * clusterBonus) / (dist + 45f)
 
             if (score > bestScore) {
                 bestScore = score
@@ -601,10 +761,13 @@ class BotAiController(
 
         val target = bestOrb ?: return null
         val angle = atan2(target.y - snake.headY, target.x - snake.headX)
+        val useBoost = !isNearBoundary(snake, world) &&
+            rayWallClearances[0] > 0.74f &&
+            (boostHoldTimerSec > 0f || snake.isFreeTurboActive)
         return ControlInput(
             vectorX = cos(angle),
             vectorY = sin(angle),
-            isBoostActive = boostHoldTimerSec > 0f,
+            isBoostActive = useBoost,
         )
     }
 
@@ -693,7 +856,8 @@ class BotAiController(
     }
 
     private fun canAffordBoost(snake: SnakeEntity, reserveSegments: Int): Boolean {
-        return snake.targetLength >= ArenaConfig.MIN_BOOST_SEGMENT_COUNT + reserveSegments
+        return snake.isFreeTurboActive ||
+            snake.targetLength >= ArenaConfig.MIN_BOOST_SEGMENT_COUNT + reserveSegments
     }
 
     private fun normalizeAngle(angle: Float): Float {
@@ -706,6 +870,7 @@ class BotAiController(
 
     companion object {
         private const val TACTICIAN_BASE_INTERCEPT_RANGE = 460f
+        private const val EASY_BOOSTER_SEEK_RANGE = 280f
         private const val OUTER_RAY_OFFSET_RAD = 0.92f
         private const val SAFE_RAY_CLEARANCE_THRESHOLD = 0.48f
         private const val SHARP_TURN_INNER_CLEARANCE_THRESHOLD = 0.58f

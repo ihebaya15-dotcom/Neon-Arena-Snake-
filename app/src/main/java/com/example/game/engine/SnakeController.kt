@@ -1,5 +1,6 @@
 package com.example.game.engine
 
+import com.example.game.model.ArenaBoosterPickup
 import com.example.game.model.ControlInput
 import com.example.game.model.FoodOrb
 import com.example.game.model.SnakeEntity
@@ -16,6 +17,7 @@ interface ArenaWorldView {
     val snakes: List<SnakeEntity>
     val spatialGrid: ArenaSpatialGrid
     val playerRank: Int get() = Int.MAX_VALUE
+    val boosters: List<ArenaBoosterPickup> get() = emptyList()
 }
 
 /**

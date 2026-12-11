@@ -25,7 +25,6 @@ import com.example.game.model.SnakeSkin
 import com.example.game.model.SnakeSkins
 import com.example.game.model.TrailStyle
 import com.example.game.model.Vec2
-import java.util.EnumMap
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.cos
@@ -61,9 +60,8 @@ class ArenaEngine(
     val sparkParticleSystem: NeonParticleSystem = NeonParticleSystem()
 
     private val _boosters = mutableListOf<ArenaBoosterPickup>()
-    val boosters: List<ArenaBoosterPickup> get() = _boosters
+    override val boosters: List<ArenaBoosterPickup> get() = _boosters
 
-    private val activeBoosterTimers = EnumMap<ArenaBoosterType, Float>(ArenaBoosterType::class.java)
     private var nextBoosterId: Int = 1
     private var boosterRespawnTimerSec: Float = 0f
 
@@ -77,6 +75,7 @@ class ArenaEngine(
     private var lastFoodSoundWorldTimeSec: Float = -10f
     private var lastLootSoundWorldTimeSec: Float = -10f
     private var wallProximityCooldownSec: Float = 0f
+    private var phaseShiftWarningCooldownSec: Float = 0f
 
     val playerController = HumanJoystickController()
     val camera = CameraState()
@@ -142,12 +141,12 @@ class ArenaEngine(
         lastPlayerEliminationWorldTimeSec = -999f
         sessionPacifistSeconds = 0f
         boosterRespawnTimerSec = 0f
-        activeBoosterTimers.clear()
         pendingSoundCues.clear()
         wasPlayerBoostingLastFrame = false
         lastFoodSoundWorldTimeSec = -10f
         lastLootSoundWorldTimeSec = -10f
         wallProximityCooldownSec = 0f
+        phaseShiftWarningCooldownSec = 0f
         playerController.reset()
 
         _snakes.clear()
@@ -231,7 +230,7 @@ class ArenaEngine(
     }
 
     fun hasPlayerBooster(type: ArenaBoosterType): Boolean =
-        (activeBoosterTimers[type] ?: 0f) > 0f
+        playerSnake?.hasBooster(type) == true
 
     fun spawnBoosterPickup(type: ArenaBoosterType, x: Float, y: Float): ArenaBoosterPickup {
         val pickup = ArenaBoosterPickup(
@@ -247,11 +246,9 @@ class ArenaEngine(
 
     fun clearBoosters() {
         _boosters.clear()
-        activeBoosterTimers.clear()
         sparkParticleSystem.clear()
-        playerSnake?.let {
-            it.isMagnetBoosterActive = false
-            it.isFreeTurboActive = false
+        for (i in _snakes.indices) {
+            _snakes[i].clearBoosters()
         }
     }
 
@@ -287,13 +284,10 @@ class ArenaEngine(
 
         updateParticles(dt)
         sparkParticleSystem.update(dt)
-        updateActiveBoosterTimers(dt)
 
         val player = playerSnake ?: return EngineStepOutcome.Running
-        player.isMagnetBoosterActive = hasPlayerBooster(ArenaBoosterType.MAGNET)
-        player.isFreeTurboActive = hasPlayerBooster(ArenaBoosterType.FREE_TURBO)
 
-        // 1. Sample controls and advance all active snakes
+        // 1. Tick per-snake booster timers, sample controls, and advance all active snakes
         var i = 0
         while (i < _snakes.size) {
             val snake = _snakes[i]
@@ -301,6 +295,7 @@ class ArenaEngine(
                 i++
                 continue
             }
+            snake.tickBoosters(dt)
             if (snake.spawnProtectionSec > 0f) {
                 snake.spawnProtectionSec = (snake.spawnProtectionSec - dt).coerceAtLeast(0f)
             }
@@ -339,9 +334,7 @@ class ArenaEngine(
                     )
                 }
             } else {
-                if (snake.isPlayer) {
-                    collectPlayerBoosters(snake)
-                }
+                collectBoostersForSnake(snake)
                 updateFoodInteractions(snake, dt)
             }
             if (_snakes.getOrNull(i) === snake) {
@@ -349,8 +342,9 @@ class ArenaEngine(
             }
         }
 
-        // 2. Refresh snake spatial grid before snake-vs-snake combat resolution
+        // 2. Refresh snake spatial grid before phase-exit grace checks and combat resolution
         spatialGrid.rebuildSnakeGrid(_snakes)
+        resolvePhaseExitGraceStates(dt)
         combatCollisionResolver.resolveSnakeCollisions(
             snakes = _snakes,
             spatialGrid = spatialGrid,
@@ -426,6 +420,7 @@ class ArenaEngine(
 
         cameraController.update(camera, player, dt)
         updatePlayerWallProximityAudio(player, dt)
+        updatePlayerPhaseShiftWarningAudio(player, dt)
         if (player.isBoosting && !wasPlayerBoostingLastFrame) {
             pendingSoundCues.add(SoundCue.BOOST_IGNITION)
         }
@@ -490,7 +485,7 @@ class ArenaEngine(
         }
 
         val boosterStates = ArenaBoosterType.entries.mapNotNull { type ->
-            val remaining = activeBoosterTimers[type] ?: 0f
+            val remaining = player.remainingBoosterSeconds(type)
             if (remaining > 0f) {
                 ActiveBoosterState(
                     type = type,
@@ -529,6 +524,36 @@ class ArenaEngine(
         )
     }
 
+    private fun resolvePhaseExitGraceStates(dt: Float) {
+        for (i in _snakes.indices) {
+            val snake = _snakes[i]
+            if (!snake.isAlive) continue
+            if (snake.phaseShiftJustExpired) {
+                if (combatCollisionResolver.isSnakeOverlappingEnemy(snake, spatialGrid, allSnakes = _snakes)) {
+                    snake.startPhaseExitGrace(ArenaConfig.PHASE_SHIFT_EXIT_GRACE_SEC)
+                } else {
+                    snake.clearPhaseExitGrace()
+                }
+                snake.phaseShiftJustExpired = false
+            } else if (snake.phaseGraceJustExhausted) {
+                if (snake.phaseGraceElapsedSec < ArenaConfig.PHASE_SHIFT_MAX_GRACE_SEC &&
+                    combatCollisionResolver.isSnakeOverlappingEnemy(snake, spatialGrid, allSnakes = _snakes)
+                ) {
+                    val remainingCap = (ArenaConfig.PHASE_SHIFT_MAX_GRACE_SEC - snake.phaseGraceElapsedSec)
+                        .coerceAtLeast(0f)
+                    if (remainingCap > 0f) {
+                        snake.extendPhaseExitGrace(remainingCap.coerceAtMost(dt))
+                    } else {
+                        snake.clearPhaseExitGrace()
+                    }
+                } else {
+                    snake.clearPhaseExitGrace()
+                }
+                snake.phaseGraceJustExhausted = false
+            }
+        }
+    }
+
     private fun eliminateSnakeAndRespawnBot(
         victim: SnakeEntity,
         killer: SnakeEntity?,
@@ -563,7 +588,7 @@ class ArenaEngine(
                 ArenaConfig.ELIMINATION_BONUS_POINTS
             }
             val victimShare = (victim.score.coerceAtLeast(0) * ArenaConfig.ELIMINATION_VICTIM_SCORE_SHARE).toInt()
-            val scoreMultiplier = if (killer.isPlayer && hasPlayerBooster(ArenaBoosterType.SCORE_2X)) 2 else 1
+            val scoreMultiplier = if (killer.isScore2xBoosterActive) 2 else 1
             val bonusPoints = (baseBonus + victimShare) * scoreMultiplier
             killer.score += bonusPoints
             if (killer.isPlayer) {
@@ -781,9 +806,9 @@ class ArenaEngine(
         }
 
         var boostingNow = false
-        val hasFreeTurbo = snake.isPlayer && hasPlayerBooster(ArenaBoosterType.FREE_TURBO)
+        val hasFreeTurbo = snake.isFreeTurboActive
         if (hasFreeTurbo) {
-            boostingNow = true
+            boostingNow = if (snake.isPlayer) true else input.isBoostActive
             snake.boostDropAccumulatorSec = 0f
         } else if (input.isBoostActive) {
             if (snake.targetLength > ArenaConfig.MIN_BOOST_SEGMENT_COUNT.toFloat()) {
@@ -925,8 +950,8 @@ class ArenaEngine(
     }
 
     private fun updateFoodInteractions(snake: SnakeEntity, dt: Float) {
-        val hasMagnet = snake.isPlayer && hasPlayerBooster(ArenaBoosterType.MAGNET)
-        val hasScore2x = snake.isPlayer && hasPlayerBooster(ArenaBoosterType.SCORE_2X)
+        val hasMagnet = snake.isMagnetBoosterActive
+        val hasScore2x = snake.isScore2xBoosterActive
 
         val baseMagnet = if (hasMagnet) ArenaConfig.MAGNET_BOOSTER_RADIUS else ArenaConfig.FOOD_MAGNET_RADIUS
         val magnetRadius = baseMagnet + (snake.headRadius - ArenaConfig.BASE_HEAD_RADIUS)
@@ -1003,43 +1028,35 @@ class ArenaEngine(
         spawnBoosterPickup(type = type, x = x, y = y)
     }
 
-    private fun updateActiveBoosterTimers(dt: Float) {
-        val iterator = activeBoosterTimers.entries.iterator()
-        while (iterator.hasNext()) {
-            val entry = iterator.next()
-            val nextRemaining = entry.value - dt
-            if (nextRemaining <= 0f) {
-                iterator.remove()
-            } else {
-                entry.setValue(nextRemaining)
-            }
-        }
-    }
-
-    private fun collectPlayerBoosters(player: SnakeEntity) {
+    private fun collectBoostersForSnake(snake: SnakeEntity) {
         for (i in _boosters.indices) {
             val booster = _boosters[i]
             if (booster.isCollected) continue
-            val dx = player.headX - booster.x
-            val dy = player.headY - booster.y
-            val pickupRange = player.headRadius + booster.radius + 10f
+            val dx = snake.headX - booster.x
+            val dy = snake.headY - booster.y
+            val pickupRange = snake.headRadius + booster.radius + 10f
             if (dx * dx + dy * dy <= pickupRange * pickupRange) {
                 booster.isCollected = true
-                sessionBoostersCollected += 1
-                sessionCollectedBoosterTypes.add(booster.type.name)
-                activeBoosterTimers[booster.type] = booster.type.durationSec
-                pendingSoundCues.add(SoundCue.BOOSTER_COLLECT)
-                if (booster.type == ArenaBoosterType.MAGNET) {
-                    player.isMagnetBoosterActive = true
-                } else if (booster.type == ArenaBoosterType.FREE_TURBO) {
-                    player.isFreeTurboActive = true
-                    player.isBoosting = true
-                    if (!wasPlayerBoostingLastFrame) {
-                        pendingSoundCues.add(SoundCue.BOOST_IGNITION)
-                        wasPlayerBoostingLastFrame = true
+                snake.activateBooster(booster.type)
+                spawnBoosterPickupParticles(booster, snake)
+
+                if (snake.isPlayer) {
+                    sessionBoostersCollected += 1
+                    sessionCollectedBoosterTypes.add(booster.type.name)
+                    if (booster.type == ArenaBoosterType.PHASE_SHIFT) {
+                        phaseShiftWarningCooldownSec = 0f
+                        pendingSoundCues.add(SoundCue.PHASE_SHIFT_ACTIVATE)
+                    } else {
+                        pendingSoundCues.add(SoundCue.BOOSTER_COLLECT)
+                    }
+                    if (booster.type == ArenaBoosterType.FREE_TURBO) {
+                        snake.isBoosting = true
+                        if (!wasPlayerBoostingLastFrame) {
+                            pendingSoundCues.add(SoundCue.BOOST_IGNITION)
+                            wasPlayerBoostingLastFrame = true
+                        }
                     }
                 }
-                spawnBoosterPickupParticles(booster, player)
             }
         }
     }
@@ -1101,6 +1118,25 @@ class ArenaEngine(
         }
     }
 
+    private fun updatePlayerPhaseShiftWarningAudio(player: SnakeEntity, dt: Float) {
+        val inExitGrace = player.phaseExitGraceSec > 0f
+        val inFinalWarning = player.isPhaseShiftActive &&
+            player.phaseShiftRemainingSec in 0.0001f..ArenaConfig.PHASE_SHIFT_WARNING_SEC
+        if (!inExitGrace && !inFinalWarning) {
+            phaseShiftWarningCooldownSec = 0f
+            return
+        }
+
+        phaseShiftWarningCooldownSec -= dt
+        if (phaseShiftWarningCooldownSec <= 0f) {
+            pendingSoundCues.add(SoundCue.PHASE_SHIFT_WARNING)
+            phaseShiftWarningCooldownSec = phaseShiftWarningInterval(
+                remainingSec = player.phaseShiftRemainingSec,
+                inExitGrace = inExitGrace,
+            )
+        }
+    }
+
     private fun isOutsideArena(snake: SnakeEntity): Boolean {
         val margin = snake.headRadius * 0.85f
         return snake.headX - margin <= 0f ||
@@ -1129,6 +1165,17 @@ class ArenaEngine(
             val closeness = (1f - (nearestWallDist / threshold)).coerceIn(0f, 1f)
             return ArenaConfig.WALL_PULSE_INTERVAL_MAX_SEC -
                 (ArenaConfig.WALL_PULSE_INTERVAL_MAX_SEC - ArenaConfig.WALL_PULSE_INTERVAL_MIN_SEC) * closeness
+        }
+
+        internal fun phaseShiftWarningInterval(
+            remainingSec: Float,
+            inExitGrace: Boolean,
+        ): Float {
+            if (inExitGrace) return ArenaConfig.PHASE_SHIFT_WARNING_PULSE_MIN_SEC
+            val threshold = ArenaConfig.PHASE_SHIFT_WARNING_SEC
+            val urgency = (1f - (remainingSec / threshold)).coerceIn(0f, 1f)
+            return ArenaConfig.PHASE_SHIFT_WARNING_PULSE_MAX_SEC -
+                (ArenaConfig.PHASE_SHIFT_WARNING_PULSE_MAX_SEC - ArenaConfig.PHASE_SHIFT_WARNING_PULSE_MIN_SEC) * urgency
         }
     }
 }

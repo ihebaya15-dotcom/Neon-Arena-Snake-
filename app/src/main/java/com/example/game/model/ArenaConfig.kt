@@ -59,16 +59,22 @@ object ArenaConfig {
     const val ELIMINATION_VICTIM_SCORE_SHARE = 0.20f
     const val LEADER_BOUNTY_BASE_MULTIPLIER = 2
 
-    // Temporary Arena Boosters (player-only pickups)
-    const val TARGET_BOOSTER_COUNT = 8
+    // Arena Boosters (shared by player and AI bots)
+    const val TARGET_BOOSTER_COUNT = 12
     const val BOOSTER_PICKUP_RADIUS = 34f
     const val BOOSTER_LIFE_SEC = 45f
-    const val BOOSTER_RESPAWN_COOLDOWN_SEC = 1.8f
+    const val BOOSTER_RESPAWN_COOLDOWN_SEC = 1.0f
     const val MAGNET_BOOSTER_DURATION_SEC = 11.0f
     const val MAGNET_BOOSTER_RADIUS = 250f
     const val MAGNET_BOOSTER_PULL_SPEED = 780f
     const val SCORE_2X_DURATION_SEC = 12.0f
     const val FREE_TURBO_DURATION_SEC = 9.0f
+    const val PHASE_SHIFT_DURATION_SEC = 4.0f
+    const val PHASE_SHIFT_EXIT_GRACE_SEC = 0.35f
+    const val PHASE_SHIFT_MAX_GRACE_SEC = 1.0f
+    const val PHASE_SHIFT_WARNING_SEC = 1.0f
+    const val PHASE_SHIFT_WARNING_PULSE_MAX_SEC = 0.34f
+    const val PHASE_SHIFT_WARNING_PULSE_MIN_SEC = 0.22f
 
     fun computeGrowthRadiusOffset(segmentCount: Int): Float {
         val delta = segmentCount - INITIAL_SEGMENT_COUNT

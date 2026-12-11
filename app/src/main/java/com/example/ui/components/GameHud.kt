@@ -47,6 +47,7 @@ import androidx.compose.material.icons.rounded.EmojiEvents
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.Star
+import androidx.compose.material.icons.rounded.Waves
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -398,7 +399,8 @@ private fun ActiveBoosterBadge(
 ) {
     val boosterColor = state.type.accentColor
     val highlightColor = state.type.glowHighlightColor
-    val isExpiring = state.remainingSeconds <= 2.2f
+    val warningThreshold = if (state.type == ArenaBoosterType.PHASE_SHIFT) 1.0f else 2.2f
+    val isExpiring = state.remainingSeconds <= warningThreshold
     val blinkTransition = rememberInfiniteTransition(label = "booster_blink_${state.type.name}")
     val blinkAlpha by blinkTransition.animateFloat(
         initialValue = 1f,
@@ -414,11 +416,13 @@ private fun ActiveBoosterBadge(
         ArenaBoosterType.MAGNET -> stringResource(R.string.booster_magnet_label)
         ArenaBoosterType.SCORE_2X -> stringResource(R.string.booster_score_2x_label)
         ArenaBoosterType.FREE_TURBO -> stringResource(R.string.booster_free_turbo_label)
+        ArenaBoosterType.PHASE_SHIFT -> stringResource(R.string.booster_phase_shift_label)
     }
     val icon = when (state.type) {
         ArenaBoosterType.MAGNET -> Icons.Rounded.AutoAwesome
         ArenaBoosterType.SCORE_2X -> Icons.Rounded.Star
         ArenaBoosterType.FREE_TURBO -> Icons.Rounded.Bolt
+        ArenaBoosterType.PHASE_SHIFT -> Icons.Rounded.Waves
     }
     val secondsRemaining = ceil(state.remainingSeconds.toDouble()).toInt().coerceAtLeast(1)
     val progress = (state.remainingSeconds / state.totalSeconds).coerceIn(0f, 1f)

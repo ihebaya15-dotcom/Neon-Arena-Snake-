@@ -1605,6 +1605,7 @@ fun DrawScope.drawSculptedSnakeHead(
         drawCircle(color = nostrilColor, radius = nostrilR, center = Offset(nostrilX, nostrilY))
     }
 
+    val eyeAlpha = (0.30f + 0.70f * shieldAlpha).coerceIn(0f, 1f)
     drawSnakeEyes(
         headCenter = headCenter,
         headRadius = headRadius,
@@ -1612,6 +1613,7 @@ fun DrawScope.drawSculptedSnakeHead(
         eyeStyle = eyeStyle,
         skin = skin,
         reusableVisorPath = buffer.visorPath,
+        eyeAlpha = eyeAlpha,
     )
 }
 
@@ -1622,6 +1624,7 @@ fun DrawScope.drawSnakeEyes(
     eyeStyle: EyeStyle,
     skin: SnakeSkin,
     reusableVisorPath: Path? = null,
+    eyeAlpha: Float = 1f,
 ) {
     val eyeForwardDist = headRadius * 0.50f
     val eyeSpreadRad = 0.48f
@@ -1643,30 +1646,31 @@ fun DrawScope.drawSnakeEyes(
 
     when (eyeStyle) {
         EyeStyle.CYBER_ROUND -> {
-            drawCircle(color = Color.White, radius = eyeRadius, center = leftEyePos)
-            drawCircle(color = Color.White, radius = eyeRadius, center = rightEyePos)
+            drawCircle(color = Color.White.copy(alpha = eyeAlpha), radius = eyeRadius, center = leftEyePos)
+            drawCircle(color = Color.White.copy(alpha = eyeAlpha), radius = eyeRadius, center = rightEyePos)
             drawCircle(
-                color = Color(0xFF070B18),
+                color = Color(0xFF070B18).copy(alpha = eyeAlpha),
                 radius = pupilRadius,
                 center = Offset(leftEyePos.x + lookDx, leftEyePos.y + lookDy),
             )
             drawCircle(
-                color = Color(0xFF070B18),
+                color = Color(0xFF070B18).copy(alpha = eyeAlpha),
                 radius = pupilRadius,
                 center = Offset(rightEyePos.x + lookDx, rightEyePos.y + lookDy),
             )
         }
 
         EyeStyle.PREDATOR_SLIT -> {
-            drawCircle(color = Color(0xFFFFF3C4), radius = eyeRadius * 1.05f, center = leftEyePos)
-            drawCircle(color = Color(0xFFFFF3C4), radius = eyeRadius * 1.05f, center = rightEyePos)
+            val sclera = Color(0xFFFFF3C4).copy(alpha = eyeAlpha)
+            drawCircle(color = sclera, radius = eyeRadius * 1.05f, center = leftEyePos)
+            drawCircle(color = sclera, radius = eyeRadius * 1.05f, center = rightEyePos)
             val perpAngle = angleRadians + (PI.toFloat() / 2f)
             val slitHalf = eyeRadius * 0.68f
             val slitCos = cos(perpAngle) * slitHalf
             val slitSin = sin(perpAngle) * slitHalf
             val slitStroke = (eyeRadius * 0.55f).coerceAtLeast(2.2f)
-            drawPredatorSlitPupil(leftEyePos, lookDx, lookDy, slitCos, slitSin, slitStroke)
-            drawPredatorSlitPupil(rightEyePos, lookDx, lookDy, slitCos, slitSin, slitStroke)
+            drawPredatorSlitPupil(leftEyePos, lookDx, lookDy, slitCos, slitSin, slitStroke, eyeAlpha)
+            drawPredatorSlitPupil(rightEyePos, lookDx, lookDy, slitCos, slitSin, slitStroke, eyeAlpha)
         }
 
         EyeStyle.NEON_VISOR -> {
@@ -1694,25 +1698,26 @@ fun DrawScope.drawSnakeEyes(
                 lineTo(backLeft.x, backLeft.y)
                 close()
             }
-            drawPath(path = visorPath, color = Color(0xFF060812))
+            drawPath(path = visorPath, color = Color(0xFF060812).copy(alpha = eyeAlpha))
             drawPath(
                 path = visorPath,
-                color = skin.coreColor,
+                color = skin.coreColor.copy(alpha = eyeAlpha),
                 style = quantizedStroke((headRadius * 0.14f).coerceAtLeast(2f)),
             )
             val centerGlint = Offset(
                 headCenter.x + cos(angleRadians) * (headRadius * 0.54f),
                 headCenter.y + sin(angleRadians) * (headRadius * 0.54f),
             )
-            drawCircle(color = Color.White, radius = eyeRadius * 0.42f, center = centerGlint)
+            drawCircle(color = Color.White.copy(alpha = eyeAlpha), radius = eyeRadius * 0.42f, center = centerGlint)
         }
 
         EyeStyle.STAR_CORE -> {
-            drawCircle(color = Color.White, radius = eyeRadius * 1.05f, center = leftEyePos)
-            drawCircle(color = Color.White, radius = eyeRadius * 1.05f, center = rightEyePos)
+            drawCircle(color = Color.White.copy(alpha = eyeAlpha), radius = eyeRadius * 1.05f, center = leftEyePos)
+            drawCircle(color = Color.White.copy(alpha = eyeAlpha), radius = eyeRadius * 1.05f, center = rightEyePos)
             val starR = eyeRadius * 0.65f
-            drawStarCorePupil(leftEyePos, lookDx, lookDy, starR, skin.primaryColor)
-            drawStarCorePupil(rightEyePos, lookDx, lookDy, starR, skin.primaryColor)
+            val starColor = skin.primaryColor.copy(alpha = eyeAlpha)
+            drawStarCorePupil(leftEyePos, lookDx, lookDy, starR, starColor, eyeAlpha)
+            drawStarCorePupil(rightEyePos, lookDx, lookDy, starR, starColor, eyeAlpha)
         }
     }
 }
@@ -1724,11 +1729,12 @@ private fun DrawScope.drawPredatorSlitPupil(
     slitCos: Float,
     slitSin: Float,
     strokeWidth: Float,
+    eyeAlpha: Float = 1f,
 ) {
     val cx = eyePos.x + lookDx * 0.8f
     val cy = eyePos.y + lookDy * 0.8f
     drawLine(
-        color = Color(0xFF070B18),
+        color = Color(0xFF070B18).copy(alpha = eyeAlpha),
         start = Offset(cx - slitCos, cy - slitSin),
         end = Offset(cx + slitCos, cy + slitSin),
         strokeWidth = strokeWidth,
@@ -1742,6 +1748,7 @@ private fun DrawScope.drawStarCorePupil(
     lookDy: Float,
     starR: Float,
     primaryColor: Color,
+    eyeAlpha: Float = 1f,
 ) {
     val cx = eyePos.x + lookDx * 0.7f
     val cy = eyePos.y + lookDy * 0.7f
@@ -1759,7 +1766,7 @@ private fun DrawScope.drawStarCorePupil(
         strokeWidth = 2.2f,
         cap = StrokeCap.Round,
     )
-    drawCircle(color = Color(0xFF070B18), radius = starR * 0.35f, center = Offset(cx, cy))
+    drawCircle(color = Color(0xFF070B18).copy(alpha = eyeAlpha), radius = starR * 0.35f, center = Offset(cx, cy))
 }
 
 internal fun computePreviewSnakePositions(

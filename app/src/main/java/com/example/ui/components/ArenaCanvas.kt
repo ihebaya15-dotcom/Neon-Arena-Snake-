@@ -940,6 +940,37 @@ private fun DrawScope.drawVisibleBoosters(
                 )
                 drawPath(path = reusablePath, color = Color.White)
             }
+
+            ArenaBoosterType.PHASE_SHIFT -> {
+                // Twin spectral phase wave glyph (reusing single Path, zero allocations)
+                val w = r * 0.56f
+                val h = r * 0.42f
+                reusablePath.reset()
+                reusablePath.moveTo(center.x - w, center.y - h * 0.28f)
+                reusablePath.cubicTo(
+                    center.x - w * 0.35f, center.y - h * 1.10f,
+                    center.x + w * 0.35f, center.y + h * 0.44f,
+                    center.x + w, center.y - h * 0.34f,
+                )
+                reusablePath.moveTo(center.x - w, center.y + h * 0.52f)
+                reusablePath.cubicTo(
+                    center.x - w * 0.35f, center.y - h * 0.30f,
+                    center.x + w * 0.35f, center.y + h * 1.24f,
+                    center.x + w, center.y + h * 0.46f,
+                )
+                drawPath(
+                    path = reusablePath,
+                    color = color.copy(alpha = 0.92f),
+                    style = MagnetArmOuterStroke,
+                )
+                drawPath(
+                    path = reusablePath,
+                    color = Color.White,
+                    style = MagnetArmInnerStroke,
+                )
+                drawCircle(color = highlight, radius = 3.2f, center = Offset(center.x - w, center.y - h * 0.28f))
+                drawCircle(color = highlight, radius = 3.2f, center = Offset(center.x + w, center.y + h * 0.46f))
+            }
         }
     }
 }
@@ -1107,6 +1138,17 @@ private fun DrawScope.drawSnake(
     val skin = snake.skin
     val isShielded = snake.spawnProtectionSec > 0f
     val shieldAlpha = if (isShielded) 0.55f + 0.25f * sin(worldTime * 14f) else 1f
+    val isPhasing = snake.isPhaseIntangible
+    val isPhaseExpiring = isPhasing && (
+        snake.phaseExitGraceSec > 0f ||
+            (snake.isPhaseShiftActive && snake.phaseShiftRemainingSec in 0.001f..0.75f)
+        )
+    val phaseAlpha = when {
+        !isPhasing -> 1f
+        isPhaseExpiring -> if (((worldTime * 18f).toInt() and 1) == 0) 0.24f else 0.76f
+        else -> 0.42f
+    }
+    val effectiveAlpha = (shieldAlpha * phaseAlpha).coerceIn(0.18f, 1f)
     val segCullPad = snake.bodyRadius * 2.5f
 
     // Determine contiguous visible segment span (+2 anchor segments) so off-screen edges never cut the ribbon
@@ -1121,8 +1163,12 @@ private fun DrawScope.drawSnake(
     }
 
     val headR = snake.headRadius
-    val headCullPad = headR * 2.5f +
-        if (snake.isPlayer && snake.isMagnetBoosterActive) ArenaConfig.MAGNET_BOOSTER_RADIUS else 0f
+    val extraPad = when {
+        snake.isMagnetBoosterActive && snake.isPlayer -> ArenaConfig.MAGNET_BOOSTER_RADIUS
+        snake.isMagnetBoosterActive || isPhasing -> headR * 1.4f
+        else -> 0f
+    }
+    val headCullPad = headR * 2.8f + extraPad
     val drawHead = isCircleInView(snake.headX, snake.headY, headCullPad, viewLeft, viewRight, viewTop, viewBottom)
 
     val startIdx = if (maxVisIdx >= minVisIdx) (minVisIdx - 2).coerceAtLeast(0) else 0
@@ -1158,7 +1204,7 @@ private fun DrawScope.drawSnake(
         eyeStyle = snake.eyeStyle,
         isBoosting = snake.isBoosting,
         worldTime = worldTime,
-        shieldAlpha = shieldAlpha,
+        shieldAlpha = effectiveAlpha,
         startSegmentIndex = startIdx,
         totalSegments = segments.size,
         isTailTipIncluded = (endIdx == segments.lastIndex),
@@ -1170,23 +1216,75 @@ private fun DrawScope.drawSnake(
 
     if (!drawHead) return
 
-    // Active Magnet booster field aura around player head
-    if (snake.isPlayer && snake.isMagnetBoosterActive) {
-        val wave = (worldTime * 1.4f) % 1f
+    // Active Magnet booster field aura
+    if (snake.isMagnetBoosterActive) {
+        if (snake.isPlayer) {
+            val wave = (worldTime * 1.4f) % 1f
+            drawCircle(
+                color = NeonCyan.copy(alpha = 0.22f * (1f - wave)),
+                radius = headR * 2.1f + (ArenaConfig.MAGNET_BOOSTER_RADIUS - headR * 2.1f) * wave,
+                center = headCenter,
+                style = MagnetWaveStroke,
+            )
+            drawCircle(
+                color = NeonCyan.copy(alpha = 0.14f),
+                radius = ArenaConfig.MAGNET_BOOSTER_RADIUS * 0.5f,
+                center = headCenter,
+                style = Stroke(
+                    width = 1.6f,
+                    pathEffect = PathEffect.dashPathEffect(MagnetDashIntervals, -worldTime * 48f),
+                ),
+            )
+        } else {
+            // Lightweight pulsing cyan halo for bot MAGNET indicator
+            val pulse = 0.5f + 0.5f * sin(worldTime * 5.2f)
+            drawCircle(
+                color = ArenaBoosterType.MAGNET.accentColor.copy(alpha = 0.42f + 0.26f * pulse),
+                radius = headR * (1.85f + 0.35f * pulse),
+                center = headCenter,
+                style = MagnetWaveStroke,
+            )
+            drawCircle(
+                color = ArenaBoosterType.MAGNET.glowHighlightColor.copy(alpha = 0.14f),
+                radius = headR * 2.35f,
+                center = headCenter,
+                style = quantizedEffectStroke(1.5f),
+            )
+        }
+    }
+
+    // Lightweight pulsing turbo ring on bots with FREE_TURBO active
+    if (!snake.isPlayer && snake.isFreeTurboActive) {
+        val turboPulse = 0.5f + 0.5f * sin(worldTime * 11f)
         drawCircle(
-            color = NeonCyan.copy(alpha = 0.22f * (1f - wave)),
-            radius = headR * 2.1f + (ArenaConfig.MAGNET_BOOSTER_RADIUS - headR * 2.1f) * wave,
+            color = ArenaBoosterType.FREE_TURBO.accentColor.copy(alpha = 0.48f + 0.30f * turboPulse),
+            radius = headR * (1.58f + 0.28f * turboPulse),
             center = headCenter,
-            style = MagnetWaveStroke,
+            style = quantizedEffectStroke(3.0f),
         )
         drawCircle(
-            color = NeonCyan.copy(alpha = 0.14f),
-            radius = ArenaConfig.MAGNET_BOOSTER_RADIUS * 0.5f,
+            color = ArenaBoosterType.FREE_TURBO.glowHighlightColor.copy(alpha = 0.22f + 0.18f * turboPulse),
+            radius = headR * 1.98f,
             center = headCenter,
-            style = Stroke(
-                width = 1.6f,
-                pathEffect = PathEffect.dashPathEffect(MagnetDashIntervals, -worldTime * 48f),
-            ),
+            style = quantizedEffectStroke(1.5f),
+        )
+    }
+
+    // Spectral electric aura around head during PHASE_SHIFT (with rapid warning flicker before solidifying)
+    if (isPhasing) {
+        val phasePulse = 0.5f + 0.5f * sin(worldTime * if (isPhaseExpiring) 24f else 9f)
+        val auraAlpha = if (isPhaseExpiring) 0.32f + 0.48f * phasePulse else 0.42f + 0.22f * phasePulse
+        drawCircle(
+            color = ArenaBoosterType.PHASE_SHIFT.accentColor.copy(alpha = auraAlpha),
+            radius = headR * (1.52f + 0.24f * phasePulse),
+            center = headCenter,
+            style = quantizedEffectStroke(2.6f),
+        )
+        drawCircle(
+            color = ArenaBoosterType.PHASE_SHIFT.glowHighlightColor.copy(alpha = auraAlpha * 0.62f),
+            radius = headR * 1.92f,
+            center = headCenter,
+            style = quantizedEffectStroke(1.5f),
         )
     }
 

@@ -13,6 +13,7 @@ import com.example.game.audio.audioCategory
 import com.example.game.engine.ArenaEngine
 import com.example.game.engine.EngineStepOutcome
 import com.example.game.engine.SnakeController
+import com.example.game.model.ArenaBoosterPickup
 import com.example.game.model.ArenaBoosterType
 import com.example.game.model.ArenaConfig
 import com.example.game.model.BotDifficulty
@@ -877,16 +878,21 @@ class ArenaEngineTest {
     }
 
     @Test
-    fun arenaBoosters_onlyPlayerCanCollectAndHudReportsActiveTimer() {
+    fun arenaBoosters_botsAndPlayerCanCollectWhileHudAndSoundsRemainPlayerOnly() {
         val engine = ArenaEngine()
         engine.startNewGame(SnakeSkins.CYBER_CYAN, currentBestScore = 0, spawnBots = false)
         val player = engine.playerSnake!!
 
+        // 12 boosters initialized when bots are enabled
+        val botsEngine = ArenaEngine()
+        botsEngine.startNewGame(SnakeSkins.CYBER_CYAN, currentBestScore = 0, spawnBots = true)
+        assertEquals(ArenaConfig.TARGET_BOOSTER_COUNT, botsEngine.boosters.size)
+
         // Spawn a SCORE_2X booster directly in front of an enemy bot
         val botStart = Vec2(2500f, 2500f)
         val bot = SnakeEntity(
-            id = "bot_booster_ignore",
-            displayName = "IGN-BOT",
+            id = "bot_booster_collect",
+            displayName = "BST-BOT",
             isPlayer = false,
             skin = SnakeSkins.PLASMA_MAGENTA,
             headX = botStart.x,
@@ -912,15 +918,24 @@ class ArenaEngineTest {
         val botBooster = engine.spawnBoosterPickup(ArenaBoosterType.SCORE_2X, botStart.x + 8f, botStart.y)
 
         engine.step(0.03f)
-        assertFalse("Bots must NOT collect arena boosters", botBooster.isCollected)
-        assertFalse(engine.hasPlayerBooster(ArenaBoosterType.SCORE_2X))
+        val cuesAfterBotCollect = mutableListOf<SoundCue>()
+        engine.drainSoundCues(cuesAfterBotCollect)
+
+        assertTrue("Bots must collect arena boosters", botBooster.isCollected)
+        assertTrue("Bot must activate collected SCORE_2X booster", bot.isScore2xBoosterActive)
+        assertFalse("Bot booster must NOT activate player booster", engine.hasPlayerBooster(ArenaBoosterType.SCORE_2X))
+        assertTrue("Bot booster pickup must NOT populate player HUD", engine.buildHudSnapshot().activeBoosters.isEmpty())
+        assertFalse("Bot booster pickup must NOT emit player collect sound", cuesAfterBotCollect.contains(SoundCue.BOOSTER_COLLECT))
 
         // Spawn booster right ahead of player moving North
         val playerBooster = engine.spawnBoosterPickup(ArenaBoosterType.SCORE_2X, player.headX, player.headY - 8f)
         engine.step(0.03f)
+        val cuesAfterPlayerCollect = mutableListOf<SoundCue>()
+        engine.drainSoundCues(cuesAfterPlayerCollect)
 
         assertTrue("Player must collect booster", playerBooster.isCollected)
         assertTrue(engine.hasPlayerBooster(ArenaBoosterType.SCORE_2X))
+        assertTrue(cuesAfterPlayerCollect.contains(SoundCue.BOOSTER_COLLECT))
         val hud = engine.buildHudSnapshot()
         assertEquals(1, hud.activeBoosters.size)
         assertEquals(ArenaBoosterType.SCORE_2X, hud.activeBoosters.first().type)
@@ -1547,6 +1562,8 @@ class ArenaEngineTest {
         assertEquals(11.0f, ArenaBoosterType.MAGNET.durationSec, 0.001f)
         assertEquals(12.0f, ArenaBoosterType.SCORE_2X.durationSec, 0.001f)
         assertEquals(9.0f, ArenaBoosterType.FREE_TURBO.durationSec, 0.001f)
+        assertEquals(4.0f, ArenaBoosterType.PHASE_SHIFT.durationSec, 0.001f)
+        assertEquals(4, ArenaBoosterType.entries.size)
     }
 
     @Test
@@ -3062,7 +3079,842 @@ class ArenaEngineTest {
             hud.topThree[0].length >= hud.topThree[2].length + 45,
         )
     }
+
+    @Test
+    fun botBoosters_magnetFreeTurboAndScore2xApplyRealEffectsToBots() {
+        // 1. MAGNET on bot pulls distant orb within MAGNET_BOOSTER_RADIUS
+        val magnetEngine = ArenaEngine()
+        magnetEngine.startNewGame(SnakeSkins.CYBER_CYAN, currentBestScore = 0, spawnBots = false)
+        (magnetEngine.foodOrbs as MutableList<FoodOrb>).clear()
+        val magnetBot = SnakeEntity(
+            id = "bot_magnet",
+            displayName = "MAG-BOT",
+            isPlayer = false,
+            skin = SnakeSkins.TOXIC_LIME,
+            headX = 2200f,
+            headY = 2200f,
+            angleRadians = 0f,
+            currentSpeed = ArenaConfig.BASE_SPEED,
+            targetLength = 22f,
+            score = 100,
+            foodEatenCount = 0,
+            spawnProtectionSec = 0f,
+            segments = MutableList(22) { idx -> Vec2(2200f - idx * ArenaConfig.SEGMENT_SPACING, 2200f) },
+        )
+        magnetEngine.registerSnake(
+            magnetBot,
+            object : SnakeController {
+                override fun sampleInput(
+                    snake: SnakeEntity,
+                    world: com.example.game.engine.ArenaWorldView,
+                    dtSeconds: Float,
+                ): ControlInput = ControlInput(1f, 0f, false)
+            },
+        )
+        val distantOrb = FoodOrb(id = 9701, x = 2200f, y = 2390f, radius = 10f, points = 25, growthValue = 0.7f, colorIndex = 0, pulsePhase = 0f)
+        (magnetEngine.foodOrbs as MutableList<FoodOrb>).add(distantOrb)
+        magnetEngine.spatialGrid.rebuildFoodGrid(magnetEngine.foodOrbs)
+        magnetEngine.spawnBoosterPickup(ArenaBoosterType.MAGNET, 2208f, 2200f)
+        magnetEngine.step(0.03f)
+        assertTrue("Bot must activate MAGNET", magnetBot.isMagnetBoosterActive)
+        assertFalse("Player must NOT receive bot MAGNET", magnetEngine.hasPlayerBooster(ArenaBoosterType.MAGNET))
+        assertTrue("Bot MAGNET should pull orb 190u away toward bot", distantOrb.y < 2390f)
+
+        // 2. SCORE_2X on bot doubles both orb points and elimination bonus for the bot
+        val scoreEngine = ArenaEngine()
+        scoreEngine.startNewGame(SnakeSkins.CYBER_CYAN, currentBestScore = 0, spawnBots = false)
+        (scoreEngine.foodOrbs as MutableList<FoodOrb>).clear()
+        val killerBot = SnakeEntity(
+            id = "bot_2x_killer",
+            displayName = "K2X",
+            isPlayer = false,
+            skin = SnakeSkins.SOLAR_GOLD,
+            headX = 2600f,
+            headY = 2600f,
+            angleRadians = 0f,
+            currentSpeed = ArenaConfig.BASE_SPEED,
+            targetLength = 30f,
+            score = 0,
+            foodEatenCount = 0,
+            spawnProtectionSec = 0f,
+            segments = MutableList(30) { idx -> Vec2(2600f - idx * ArenaConfig.SEGMENT_SPACING, 2600f) },
+        )
+        scoreEngine.registerSnake(
+            killerBot,
+            object : SnakeController {
+                override fun sampleInput(
+                    snake: SnakeEntity,
+                    world: com.example.game.engine.ArenaWorldView,
+                    dtSeconds: Float,
+                ): ControlInput = ControlInput(1f, 0f, false)
+            },
+        )
+        val orb25 = FoodOrb(id = 9702, x = 2612f, y = 2600f, radius = 10f, points = 25, growthValue = 0.7f, colorIndex = 1, pulsePhase = 0f)
+        (scoreEngine.foodOrbs as MutableList<FoodOrb>).add(orb25)
+        scoreEngine.spatialGrid.rebuildFoodGrid(scoreEngine.foodOrbs)
+        scoreEngine.spawnBoosterPickup(ArenaBoosterType.SCORE_2X, 2606f, 2600f)
+        scoreEngine.step(0.03f)
+        assertTrue(orb25.isConsumed)
+        assertEquals("SCORE_2X bot should receive 50 points for 25pt orb", 50, killerBot.score)
+
+        val prey = SnakeEntity(
+            id = "bot_2x_prey",
+            displayName = "PREY",
+            isPlayer = false,
+            skin = SnakeSkins.ARCTIC_PRISM,
+            headX = 2550f,
+            headY = 2624f,
+            angleRadians = (-kotlin.math.PI / 2.0).toFloat(),
+            currentSpeed = ArenaConfig.BASE_SPEED,
+            targetLength = 16f,
+            score = 100,
+            foodEatenCount = 0,
+            spawnProtectionSec = 0f,
+            segments = MutableList(16) { idx -> Vec2(2550f, 2624f + idx * ArenaConfig.SEGMENT_SPACING) },
+        )
+        scoreEngine.registerSnake(
+            prey,
+            object : SnakeController {
+                override fun sampleInput(
+                    snake: SnakeEntity,
+                    world: com.example.game.engine.ArenaWorldView,
+                    dtSeconds: Float,
+                ): ControlInput = ControlInput(0f, -1f, false)
+            },
+        )
+        val scoreBeforeKill = killerBot.score
+        repeat(4) { scoreEngine.step(0.03f) }
+        assertFalse(prey.isAlive)
+        assertTrue(
+            "Bot SCORE_2X elimination must double kill bonus",
+            killerBot.score >= scoreBeforeKill + ArenaConfig.ELIMINATION_BONUS_POINTS * 2,
+        )
+
+        // 3. FREE_TURBO on bot allows free boosting at MIN_BOOST_SEGMENT_COUNT without draining segments
+        val turboEngine = ArenaEngine()
+        turboEngine.startNewGame(SnakeSkins.CYBER_CYAN, currentBestScore = 0, spawnBots = false)
+        (turboEngine.foodOrbs as MutableList<FoodOrb>).clear()
+        turboEngine.spatialGrid.rebuildFoodGrid(turboEngine.foodOrbs)
+        val turboBot = SnakeEntity(
+            id = "bot_turbo",
+            displayName = "TURBO",
+            isPlayer = false,
+            skin = SnakeSkins.PLASMA_MAGENTA,
+            headX = 2200f,
+            headY = 2200f,
+            angleRadians = 0f,
+            currentSpeed = ArenaConfig.BASE_SPEED,
+            targetLength = ArenaConfig.MIN_BOOST_SEGMENT_COUNT.toFloat(),
+            score = 100,
+            foodEatenCount = 0,
+            spawnProtectionSec = 0f,
+            personality = com.example.game.model.BotPersonality.HUNTER,
+            segments = MutableList(ArenaConfig.MIN_BOOST_SEGMENT_COUNT) { idx ->
+                Vec2(2200f - idx * ArenaConfig.SEGMENT_SPACING, 2200f)
+            },
+        )
+        val aiController = com.example.game.engine.BotAiController(
+            personality = com.example.game.model.BotPersonality.HUNTER,
+            botSlot = 0,
+            difficulty = BotDifficulty.MEDIUM,
+            random = kotlin.random.Random(5),
+        )
+        turboEngine.registerSnake(turboBot, aiController)
+        turboEngine.spawnBoosterPickup(ArenaBoosterType.FREE_TURBO, 2206f, 2200f)
+        turboEngine.step(0.03f)
+        // ensureNaturalFoodCount runs at the end of step 1; clear any food spawned right ahead of turboBot before step 2
+        (turboEngine.foodOrbs as MutableList<FoodOrb>).removeAll { orb ->
+            val dx = orb.x - turboBot.headX
+            val dy = orb.y - turboBot.headY
+            dx * dx + dy * dy < 160f * 160f
+        }
+        turboEngine.spatialGrid.rebuildFoodGrid(turboEngine.foodOrbs)
+        turboEngine.step(0.03f)
+        assertTrue("Bot must activate FREE_TURBO", turboBot.isFreeTurboActive)
+        assertTrue("Bot at minimum length with FREE_TURBO must boost in open arena", turboBot.isBoosting)
+        assertEquals(ArenaConfig.BASE_SPEED * ArenaConfig.BOOST_SPEED_MULTIPLIER, turboBot.currentSpeed, 1.0f)
+        assertEquals(ArenaConfig.MIN_BOOST_SEGMENT_COUNT.toFloat(), turboBot.targetLength, 0.001f)
+    }
+
+    @Test
+    fun botAiController_seeksSafeNearbyBoostersByDifficultyAndRespectsCornerSafetyWithTurbo() {
+        val grid = com.example.game.engine.ArenaSpatialGrid()
+
+        // 1. Medium SCAVENGER ignores corner-hazard booster at (6850, 6850) and steers toward safe booster 500u North
+        val scavenger = SnakeEntity(
+            id = "bot_scav_seek",
+            displayName = "SCAV",
+            isPlayer = false,
+            skin = SnakeSkins.TOXIC_LIME,
+            headX = 6500f,
+            headY = 6500f,
+            angleRadians = (-kotlin.math.PI / 2.0).toFloat(), // Facing North
+            currentSpeed = ArenaConfig.BASE_SPEED,
+            targetLength = 24f,
+            score = 200,
+            foodEatenCount = 0,
+            spawnProtectionSec = 0f,
+            personality = com.example.game.model.BotPersonality.SCAVENGER,
+            segments = MutableList(24) { idx -> Vec2(6500f, 6500f + idx * ArenaConfig.SEGMENT_SPACING) },
+        )
+        val cornerBooster = com.example.game.model.ArenaBoosterPickup(id = 1, type = ArenaBoosterType.MAGNET, x = 6850f, y = 6850f)
+        val safeBooster = com.example.game.model.ArenaBoosterPickup(id = 2, type = ArenaBoosterType.MAGNET, x = 6500f, y = 6020f)
+        val cornerWorld = object : com.example.game.engine.ArenaWorldView {
+            override val arenaWidth = ArenaConfig.ARENA_WIDTH
+            override val arenaHeight = ArenaConfig.ARENA_HEIGHT
+            override val foodOrbs = emptyList<FoodOrb>()
+            override val snakes = listOf(scavenger)
+            override val spatialGrid = grid
+            override val boosters = listOf(cornerBooster, safeBooster)
+        }
+        grid.rebuildFoodGrid(cornerWorld.foodOrbs)
+        grid.rebuildSnakeGrid(cornerWorld.snakes)
+
+        val medScavController = com.example.game.engine.BotAiController(
+            personality = com.example.game.model.BotPersonality.SCAVENGER,
+            botSlot = 1,
+            difficulty = BotDifficulty.MEDIUM,
+            random = kotlin.random.Random(10),
+        )
+        val medDecision = medScavController.sampleInput(scavenger, cornerWorld, 0.016f)
+        assertTrue("MEDIUM scavenger should steer North toward safe booster (vy=${medDecision.vectorY})", medDecision.vectorY < -0.7f)
+
+        // 2. EASY bot ignores booster at 420u away (> 280u), but seeks one 220u away
+        val openBot = SnakeEntity(
+            id = "bot_easy_seek",
+            displayName = "EASY-B",
+            isPlayer = false,
+            skin = SnakeSkins.CYBER_CYAN,
+            headX = 3000f,
+            headY = 3000f,
+            angleRadians = 0f, // Facing East
+            currentSpeed = ArenaConfig.BASE_SPEED,
+            targetLength = 24f,
+            score = 150,
+            foodEatenCount = 0,
+            spawnProtectionSec = 0f,
+            personality = com.example.game.model.BotPersonality.SCAVENGER,
+            segments = MutableList(24) { idx -> Vec2(3000f - idx * ArenaConfig.SEGMENT_SPACING, 3000f) },
+        )
+        val farBooster = com.example.game.model.ArenaBoosterPickup(id = 3, type = ArenaBoosterType.FREE_TURBO, x = 3000f, y = 2580f) // 420u North
+        val easyFarWorld = object : com.example.game.engine.ArenaWorldView {
+            override val arenaWidth = ArenaConfig.ARENA_WIDTH
+            override val arenaHeight = ArenaConfig.ARENA_HEIGHT
+            override val foodOrbs = emptyList<FoodOrb>()
+            override val snakes = listOf(openBot)
+            override val spatialGrid = grid
+            override val boosters = listOf(farBooster)
+        }
+        grid.rebuildSnakeGrid(easyFarWorld.snakes)
+        val easyController = com.example.game.engine.BotAiController(
+            personality = com.example.game.model.BotPersonality.SCAVENGER,
+            botSlot = 0,
+            difficulty = BotDifficulty.EASY,
+            random = kotlin.random.Random(12),
+        )
+        val easyFarDecision = easyController.sampleInput(openBot, easyFarWorld, 0.016f)
+        assertTrue("EASY bot should NOT chase booster 420u away (vy=${easyFarDecision.vectorY})", kotlin.math.abs(easyFarDecision.vectorY) < 0.6f)
+
+        val closeBooster = com.example.game.model.ArenaBoosterPickup(id = 4, type = ArenaBoosterType.FREE_TURBO, x = 3000f, y = 2780f) // 220u North
+        val easyCloseWorld = object : com.example.game.engine.ArenaWorldView {
+            override val arenaWidth = ArenaConfig.ARENA_WIDTH
+            override val arenaHeight = ArenaConfig.ARENA_HEIGHT
+            override val foodOrbs = emptyList<FoodOrb>()
+            override val snakes = listOf(openBot)
+            override val spatialGrid = grid
+            override val boosters = listOf(closeBooster)
+        }
+        val easyCloseController = com.example.game.engine.BotAiController(
+            personality = com.example.game.model.BotPersonality.SCAVENGER,
+            botSlot = 0,
+            difficulty = BotDifficulty.EASY,
+            random = kotlin.random.Random(12),
+        )
+        val easyCloseDecision = easyCloseController.sampleInput(openBot, easyCloseWorld, 0.016f)
+        assertTrue("EASY bot should seek nearby booster at 220u North (vy=${easyCloseDecision.vectorY})", easyCloseDecision.vectorY < -0.7f)
+
+        // 3. Corner/wall safety overrides FREE_TURBO boost temporarily when bot enters corner danger
+        val cornerTurboBot = SnakeEntity(
+            id = "bot_corner_turbo",
+            displayName = "CTB",
+            isPlayer = false,
+            skin = SnakeSkins.PLASMA_MAGENTA,
+            headX = 6680f,
+            headY = 6680f,
+            angleRadians = (kotlin.math.PI / 4.0).toFloat(), // Heading straight SE into corner
+            currentSpeed = ArenaConfig.BASE_SPEED * ArenaConfig.BOOST_SPEED_MULTIPLIER,
+            targetLength = 24f,
+            score = 200,
+            foodEatenCount = 0,
+            isFreeTurboActive = true,
+            freeTurboRemainingSec = 6.0f,
+            spawnProtectionSec = 0f,
+            personality = com.example.game.model.BotPersonality.HUNTER,
+            segments = MutableList(24) { idx -> Vec2(6680f - idx * 9.5f, 6680f - idx * 9.5f) },
+        )
+        val cornerTurboWorld = object : com.example.game.engine.ArenaWorldView {
+            override val arenaWidth = ArenaConfig.ARENA_WIDTH
+            override val arenaHeight = ArenaConfig.ARENA_HEIGHT
+            override val foodOrbs = emptyList<FoodOrb>()
+            override val snakes = listOf(cornerTurboBot)
+            override val spatialGrid = grid
+            override val boosters = emptyList<ArenaBoosterPickup>()
+        }
+        grid.rebuildSnakeGrid(cornerTurboWorld.snakes)
+        val turboController = com.example.game.engine.BotAiController(
+            personality = com.example.game.model.BotPersonality.HUNTER,
+            botSlot = 0,
+            difficulty = BotDifficulty.HARD,
+            random = kotlin.random.Random(19),
+        )
+        val cornerDecision = turboController.sampleInput(cornerTurboBot, cornerTurboWorld, 0.016f)
+        assertFalse("Corner safety must temporarily disable FREE_TURBO near walls", cornerDecision.isBoostActive)
+        assertTrue(
+            "Corner escape must steer away from SE corner (vx=${cornerDecision.vectorX}, vy=${cornerDecision.vectorY})",
+            (cornerDecision.vectorX < -0.3f || cornerDecision.vectorY < -0.3f) &&
+                !(cornerDecision.vectorX > 0f && cornerDecision.vectorY > 0f),
+        )
+    }
+
+    @Test
+    fun phaseShiftBooster_playerAndBotCollectAndPassMutuallyThroughBodiesWithoutDeath() {
+        val engine = ArenaEngine()
+        engine.startNewGame(SnakeSkins.CYBER_CYAN, currentBestScore = 0, spawnBots = false)
+        val player = engine.playerSnake!!
+        player.spawnProtectionSec = 0f
+        (engine.foodOrbs as MutableList<FoodOrb>).clear()
+
+        val enemyBot = SnakeEntity(
+            id = "phase_enemy_bot",
+            displayName = "WALL-BOT",
+            isPlayer = false,
+            skin = SnakeSkins.PLASMA_MAGENTA,
+            headX = player.headX + 80f,
+            headY = player.headY - 24f,
+            angleRadians = kotlin.math.PI.toFloat(), // Heading West directly across player's North path
+            currentSpeed = ArenaConfig.BASE_SPEED,
+            targetLength = 32f,
+            score = 200,
+            foodEatenCount = 0,
+            spawnProtectionSec = 0f,
+            segments = MutableList(32) { idx ->
+                Vec2(player.headX + 80f + idx * ArenaConfig.SEGMENT_SPACING, player.headY - 24f)
+            },
+        )
+        engine.registerSnake(
+            enemyBot,
+            object : SnakeController {
+                override fun sampleInput(
+                    snake: SnakeEntity,
+                    world: com.example.game.engine.ArenaWorldView,
+                    dtSeconds: Float,
+                ): ControlInput = ControlInput(-1f, 0f, false)
+            },
+        )
+
+        val phaseOrb = FoodOrb(
+            id = 9951,
+            x = player.headX,
+            y = player.headY - 24f,
+            radius = 10f,
+            points = 25,
+            growthValue = 0.5f,
+            colorIndex = 0,
+            pulsePhase = 0f,
+        )
+        (engine.foodOrbs as MutableList<FoodOrb>).add(phaseOrb)
+        engine.spatialGrid.rebuildFoodGrid(engine.foodOrbs)
+
+        val pickup = engine.spawnBoosterPickup(ArenaBoosterType.PHASE_SHIFT, player.headX, player.headY - 6f)
+        repeat(8) {
+            val outcome = engine.step(0.03f)
+            assertTrue("Phase shift crossing must not end match", outcome is EngineStepOutcome.Running)
+        }
+
+        assertTrue("Player should collect PHASE_SHIFT pickup", pickup.isCollected)
+        assertTrue("Player should have PHASE_SHIFT active", player.isPhaseShiftActive)
+        assertTrue("Player should be intangible during PHASE_SHIFT", player.isPhaseIntangible)
+        assertTrue("Both player and crossing enemy bot must survive mutual pass-through", player.isAlive && enemyBot.isAlive)
+        assertTrue("Food orb must still be eaten normally during PHASE_SHIFT", phaseOrb.isConsumed)
+
+        val hudBoosters = engine.buildHudSnapshot().activeBoosters
+        assertTrue("HUD should display active PHASE_SHIFT badge", hudBoosters.any { it.type == ArenaBoosterType.PHASE_SHIFT })
+
+        // Now test a bot collecting PHASE_SHIFT and passing through player's body without affecting player HUD
+        val botEngine = ArenaEngine()
+        botEngine.startNewGame(SnakeSkins.CYBER_CYAN, currentBestScore = 0, spawnBots = false)
+        val solidPlayer = botEngine.playerSnake!!
+        solidPlayer.spawnProtectionSec = 0f
+        (botEngine.foodOrbs as MutableList<FoodOrb>).clear()
+        botEngine.spatialGrid.rebuildFoodGrid(botEngine.foodOrbs)
+
+        val ghostBot = SnakeEntity(
+            id = "ghost_bot",
+            displayName = "GHOST-1",
+            isPlayer = false,
+            skin = SnakeSkins.TOXIC_LIME,
+            headX = solidPlayer.headX - 18f,
+            headY = solidPlayer.headY + 6 * ArenaConfig.SEGMENT_SPACING,
+            angleRadians = 0f, // Crossing East right through solidPlayer's mid-body
+            currentSpeed = ArenaConfig.BASE_SPEED,
+            targetLength = 20f,
+            score = 100,
+            foodEatenCount = 0,
+            spawnProtectionSec = 0f,
+            segments = MutableList(20) { idx ->
+                Vec2(solidPlayer.headX - 18f - idx * ArenaConfig.SEGMENT_SPACING, solidPlayer.headY + 6 * ArenaConfig.SEGMENT_SPACING)
+            },
+        )
+        botEngine.registerSnake(
+            ghostBot,
+            object : SnakeController {
+                override fun sampleInput(
+                    snake: SnakeEntity,
+                    world: com.example.game.engine.ArenaWorldView,
+                    dtSeconds: Float,
+                ): ControlInput = ControlInput(1f, 0f, false)
+            },
+        )
+        botEngine.spawnBoosterPickup(ArenaBoosterType.PHASE_SHIFT, ghostBot.headX + 6f, ghostBot.headY)
+        repeat(6) {
+            val outcome = botEngine.step(0.03f)
+            assertTrue(outcome is EngineStepOutcome.Running)
+        }
+        assertTrue("Bot must activate PHASE_SHIFT", ghostBot.isPhaseShiftActive)
+        assertFalse("Bot PHASE_SHIFT must NOT leak into player HUD", botEngine.hasPlayerBooster(ArenaBoosterType.PHASE_SHIFT))
+        assertTrue("Bot and player must survive mutual crossing", ghostBot.isAlive && solidPlayer.isAlive)
+    }
+
+    @Test
+    fun phaseShiftBooster_arenaWallsRemainLethal() {
+        val engine = ArenaEngine()
+        engine.startNewGame(SnakeSkins.CYBER_CYAN, currentBestScore = 0, spawnBots = false)
+        val player = engine.playerSnake!!
+        player.spawnProtectionSec = 0f
+        player.activateBooster(ArenaBoosterType.PHASE_SHIFT)
+        player.headX = ArenaConfig.ARENA_WIDTH * 0.5f
+        player.headY = player.headRadius + 2f
+        player.angleRadians = (-kotlin.math.PI / 2.0).toFloat()
+        engine.playerController.updateJoystickVector(0f, -1f)
+
+        var endedOutcome: EngineStepOutcome.Ended? = null
+        repeat(5) {
+            val res = engine.step(0.03f)
+            if (res is EngineStepOutcome.Ended) {
+                endedOutcome = res
+                return@repeat
+            }
+        }
+        assertNotNull("Arena boundary must remain lethal during PHASE_SHIFT", endedOutcome)
+        assertEquals(DeathReason.ARENA_BOUNDARY, endedOutcome!!.result.deathReason)
+    }
+
+    @Test
+    fun phaseShiftBooster_overlapExitGraceProtects035sAndAutoExtendsUpTo1sMax() {
+        val engine = ArenaEngine()
+        engine.startNewGame(SnakeSkins.CYBER_CYAN, currentBestScore = 0, spawnBots = false)
+        val player = engine.playerSnake!!
+        player.spawnProtectionSec = 0f
+        player.headX = 2000f
+        player.headY = 2000f
+        player.angleRadians = 0f
+        for (idx in player.segments.indices) {
+            player.segments[idx].x = 2000f - idx * ArenaConfig.SEGMENT_SPACING
+            player.segments[idx].y = 2000f
+        }
+        engine.playerController.updateJoystickVector(1f, 0f)
+
+        // Stationary-ish wide enemy snake placed directly at (3000, 3000), and test bot overlapping its mid-body
+        val wallSnake = SnakeEntity(
+            id = "grace_wall_snake",
+            displayName = "WALL",
+            isPlayer = false,
+            skin = SnakeSkins.SOLAR_GOLD,
+            headX = 3200f,
+            headY = 3000f,
+            angleRadians = 0f,
+            currentSpeed = ArenaConfig.BASE_SPEED,
+            targetLength = 60f,
+            score = 500,
+            foodEatenCount = 0,
+            spawnProtectionSec = 0f,
+            segments = MutableList(60) { idx ->
+                Vec2(3200f - idx * ArenaConfig.SEGMENT_SPACING, 3000f)
+            },
+        )
+        engine.registerSnake(
+            wallSnake,
+            object : SnakeController {
+                override fun sampleInput(
+                    snake: SnakeEntity,
+                    world: com.example.game.engine.ArenaWorldView,
+                    dtSeconds: Float,
+                ): ControlInput = ControlInput(1f, 0f, false)
+            },
+        )
+
+        // Bot moving in exact lockstep inside wallSnake's mid-body, with PHASE_SHIFT about to expire
+        val trappedBot = SnakeEntity(
+            id = "grace_trapped_bot",
+            displayName = "TRAPPED",
+            isPlayer = false,
+            skin = SnakeSkins.PLASMA_MAGENTA,
+            headX = 2900f,
+            headY = 3000f,
+            angleRadians = 0f,
+            currentSpeed = ArenaConfig.BASE_SPEED,
+            targetLength = 20f,
+            score = 100,
+            foodEatenCount = 0,
+            isPhaseShiftActive = true,
+            phaseShiftRemainingSec = 0.02f,
+            spawnProtectionSec = 0f,
+            segments = MutableList(20) { idx ->
+                Vec2(2900f - idx * ArenaConfig.SEGMENT_SPACING, 3000f)
+            },
+        )
+        engine.registerSnake(
+            trappedBot,
+            object : SnakeController {
+                override fun sampleInput(
+                    snake: SnakeEntity,
+                    world: com.example.game.engine.ArenaWorldView,
+                    dtSeconds: Float,
+                ): ControlInput = ControlInput(1f, 0f, false)
+            },
+        )
+
+        // Step 1: 0.02s timer expires while overlapping wallSnake -> triggers 0.35s exit grace
+        engine.step(0.03f)
+        assertFalse("Main PHASE_SHIFT timer should have expired", trappedBot.isPhaseShiftActive)
+        assertEquals(ArenaConfig.PHASE_SHIFT_EXIT_GRACE_SEC, trappedBot.phaseExitGraceSec, 0.001f)
+        assertTrue("Overlap exit grace must keep bot alive and intangible", trappedBot.isAlive && trappedBot.isPhaseIntangible)
+
+        // Step through 0.50s (past initial 0.35s): since lockstep overlap continues, grace auto-extends!
+        repeat(16) {
+            engine.step(0.03f)
+        }
+        assertTrue("Bot still overlapping before 1.0s cap must remain protected via auto-extension", trappedBot.isAlive && trappedBot.isPhaseIntangible)
+
+        // Step past the 1.0s max cap -> grace ends and lethal collision resolves
+        repeat(22) {
+            if (trappedBot.isAlive) engine.step(0.03f)
+        }
+        assertFalse("Once 1.0s max exit grace cap is reached while still overlapping, normal collision must resolve", trappedBot.isAlive)
+    }
+
+    @Test
+    fun botAiController_seeksPhaseShiftAndIgnoresEnemyBodiesWhileKeepingWallSafety() {
+        val grid = com.example.game.engine.ArenaSpatialGrid()
+
+        // 1. Solid TACTICIAN seeks safe nearby PHASE_SHIFT booster
+        val tactician = SnakeEntity(
+            id = "bot_phase_seek",
+            displayName = "TACT",
+            isPlayer = false,
+            skin = SnakeSkins.CYBER_CYAN,
+            headX = 3500f,
+            headY = 3500f,
+            angleRadians = 0f,
+            currentSpeed = ArenaConfig.BASE_SPEED,
+            targetLength = 24f,
+            score = 200,
+            foodEatenCount = 0,
+            spawnProtectionSec = 0f,
+            personality = com.example.game.model.BotPersonality.TACTICIAN,
+            segments = MutableList(24) { idx -> Vec2(3500f - idx * ArenaConfig.SEGMENT_SPACING, 3500f) },
+        )
+        val phasePickup = ArenaBoosterPickup(id = 10, type = ArenaBoosterType.PHASE_SHIFT, x = 3500f, y = 3100f) // 400u North
+        val seekWorld = object : com.example.game.engine.ArenaWorldView {
+            override val arenaWidth = ArenaConfig.ARENA_WIDTH
+            override val arenaHeight = ArenaConfig.ARENA_HEIGHT
+            override val foodOrbs = emptyList<FoodOrb>()
+            override val snakes = listOf(tactician)
+            override val spatialGrid = grid
+            override val boosters = listOf(phasePickup)
+        }
+        grid.rebuildFoodGrid(seekWorld.foodOrbs)
+        grid.rebuildSnakeGrid(seekWorld.snakes)
+        val seekController = com.example.game.engine.BotAiController(
+            personality = com.example.game.model.BotPersonality.TACTICIAN,
+            botSlot = 0,
+            difficulty = BotDifficulty.MEDIUM,
+            random = kotlin.random.Random(33),
+        )
+        val seekDecision = seekController.sampleInput(tactician, seekWorld, 0.016f)
+        assertTrue("TACTICIAN should steer North toward PHASE_SHIFT pickup (vy=${seekDecision.vectorY})", seekDecision.vectorY < -0.7f)
+
+        // 2. Enemy snake body blocking directly East in front of phasing bot; target food orb lies beyond it East
+        val blocker = SnakeEntity(
+            id = "blocking_wall_bot",
+            displayName = "BLOCKER",
+            isPlayer = false,
+            skin = SnakeSkins.SOLAR_GOLD,
+            headX = 3620f,
+            headY = 3380f,
+            angleRadians = (kotlin.math.PI / 2.0).toFloat(),
+            currentSpeed = ArenaConfig.BASE_SPEED,
+            targetLength = 30f,
+            score = 300,
+            foodEatenCount = 0,
+            spawnProtectionSec = 0f,
+            segments = MutableList(30) { idx ->
+                Vec2(3620f, 3380f + idx * ArenaConfig.SEGMENT_SPACING)
+            },
+        )
+        val beyondOrb = FoodOrb(
+            id = 9980,
+            x = 3740f,
+            y = 3500f,
+            radius = 13f,
+            points = 80,
+            growthValue = 1.35f,
+            colorIndex = 0,
+            pulsePhase = 0f,
+            isLootDrop = true,
+        )
+        tactician.activateBooster(ArenaBoosterType.PHASE_SHIFT)
+        val phaseWorld = object : com.example.game.engine.ArenaWorldView {
+            override val arenaWidth = ArenaConfig.ARENA_WIDTH
+            override val arenaHeight = ArenaConfig.ARENA_HEIGHT
+            override val foodOrbs = listOf(beyondOrb)
+            override val snakes = listOf(tactician, blocker)
+            override val spatialGrid = grid
+            override val boosters = emptyList<ArenaBoosterPickup>()
+        }
+        grid.rebuildFoodGrid(phaseWorld.foodOrbs)
+        grid.rebuildSnakeGrid(phaseWorld.snakes)
+        val phasingController = com.example.game.engine.BotAiController(
+            personality = com.example.game.model.BotPersonality.TACTICIAN,
+            botSlot = 0,
+            difficulty = BotDifficulty.HARD,
+            random = kotlin.random.Random(44),
+        )
+        val phaseDecision = phasingController.sampleInput(tactician, phaseWorld, 0.016f)
+        assertTrue(
+            "Bot with PHASE_SHIFT must ignore blocking snake body and steer straight East toward loot (vx=${phaseDecision.vectorX})",
+            phaseDecision.vectorX > 0.85f,
+        )
+
+        // 3. Even during PHASE_SHIFT, wall/corner safety still steers inward away from arena walls
+        val wallPhasingBot = SnakeEntity(
+            id = "wall_phase_bot",
+            displayName = "WALL-PH",
+            isPlayer = false,
+            skin = SnakeSkins.PLASMA_MAGENTA,
+            headX = 6820f,
+            headY = 6820f,
+            angleRadians = (kotlin.math.PI / 4.0).toFloat(),
+            currentSpeed = ArenaConfig.BASE_SPEED,
+            targetLength = 24f,
+            score = 100,
+            foodEatenCount = 0,
+            isPhaseShiftActive = true,
+            phaseShiftRemainingSec = 3.0f,
+            spawnProtectionSec = 0f,
+            segments = MutableList(24) { idx -> Vec2(6820f - idx * 9.5f, 6820f - idx * 9.5f) },
+        )
+        val wallPhaseWorld = object : com.example.game.engine.ArenaWorldView {
+            override val arenaWidth = ArenaConfig.ARENA_WIDTH
+            override val arenaHeight = ArenaConfig.ARENA_HEIGHT
+            override val foodOrbs = emptyList<FoodOrb>()
+            override val snakes = listOf(wallPhasingBot)
+            override val spatialGrid = grid
+            override val boosters = emptyList<ArenaBoosterPickup>()
+        }
+        grid.rebuildSnakeGrid(wallPhaseWorld.snakes)
+        val wallDecision = phasingController.sampleInput(wallPhasingBot, wallPhaseWorld, 0.016f)
+        assertTrue(
+            "Bot with PHASE_SHIFT must still avoid SE corner walls (vx=${wallDecision.vectorX}, vy=${wallDecision.vectorY})",
+            (wallDecision.vectorX < -0.3f || wallDecision.vectorY < -0.3f) &&
+                !(wallDecision.vectorX > 0f && wallDecision.vectorY > 0f),
+        )
+    }
+
+    @Test
+    fun phaseShiftBooster_bidirectionalBodyOverlapGrantsGraceAndWallsStayLethalDuringGrace() {
+        val engine = ArenaEngine()
+        engine.startNewGame(SnakeSkins.CYBER_CYAN, currentBestScore = 0, spawnBots = false)
+        val player = engine.playerSnake!!
+        player.spawnProtectionSec = 0f
+        player.headX = 3200f
+        player.headY = 3000f
+        player.angleRadians = 0f
+        player.isPhaseShiftActive = true
+        player.phaseShiftRemainingSec = 0.02f
+        for (idx in player.segments.indices) {
+            player.segments[idx].x = 3200f - idx * ArenaConfig.SEGMENT_SPACING
+            player.segments[idx].y = 3000f
+        }
+        player.pathHistory.clear()
+        val totalDist = (player.segments.size + 4) * ArenaConfig.SEGMENT_SPACING
+        val sampleCount = (totalDist / ArenaConfig.PATH_SAMPLE_STEP).toInt().coerceAtLeast(2)
+        for (stepIdx in 0..sampleCount) {
+            val d = (sampleCount - stepIdx) * ArenaConfig.PATH_SAMPLE_STEP
+            player.pathHistory.pushNewest(3200f - d, 3000f)
+        }
+        engine.playerController.updateJoystickVector(1f, 0f)
+
+        // Solid enemy bot whose head overlaps player's mid-body (while player's head is clear ahead)
+        val overlappingEnemy = SnakeEntity(
+            id = "enemy_head_in_body",
+            displayName = "MID-CROSS",
+            isPlayer = false,
+            skin = SnakeSkins.PLASMA_MAGENTA,
+            headX = 3050f,
+            headY = 3000f,
+            angleRadians = 0f,
+            currentSpeed = ArenaConfig.BASE_SPEED,
+            targetLength = 14f,
+            score = 100,
+            foodEatenCount = 0,
+            spawnProtectionSec = 0f,
+            segments = MutableList(14) { idx -> Vec2(3050f - idx * ArenaConfig.SEGMENT_SPACING, 3000f) },
+        )
+        engine.registerSnake(
+            overlappingEnemy,
+            object : SnakeController {
+                override fun sampleInput(
+                    snake: SnakeEntity,
+                    world: com.example.game.engine.ArenaWorldView,
+                    dtSeconds: Float,
+                ): ControlInput = ControlInput(1f, 0f, false)
+            },
+        )
+
+        val stepOutcome = engine.step(0.03f)
+        assertTrue(stepOutcome is EngineStepOutcome.Running)
+        assertFalse("Main PHASE_SHIFT should have expired", player.isPhaseShiftActive)
+        assertEquals(ArenaConfig.PHASE_SHIFT_EXIT_GRACE_SEC, player.phaseExitGraceSec, 0.001f)
+        assertTrue("Both snakes must survive when enemy head overlaps phased snake's body on expiry", player.isAlive && overlappingEnemy.isAlive)
+
+        // Arena walls remain lethal even during active phaseExitGraceSec
+        player.headY = player.headRadius + 2f
+        player.angleRadians = (-kotlin.math.PI / 2.0).toFloat()
+        engine.playerController.updateJoystickVector(0f, -1f)
+        var endedOutcome: EngineStepOutcome.Ended? = null
+        repeat(4) {
+            val res = engine.step(0.03f)
+            if (res is EngineStepOutcome.Ended) {
+                endedOutcome = res
+                return@repeat
+            }
+        }
+        assertNotNull("Arena boundary must remain lethal during phaseExitGraceSec", endedOutcome)
+        assertEquals(DeathReason.ARENA_BOUNDARY, endedOutcome!!.result.deathReason)
+    }
+
+    @Test
+    fun phaseShiftAudio_emitsDistinctActivateAndFinalWarningCuesAndRoutesCleanly() {
+        // 1. Both new cues belong to GAME_EVENTS
+        assertEquals(AudioCategory.GAME_EVENTS, SoundCue.PHASE_SHIFT_ACTIVATE.audioCategory())
+        assertEquals(AudioCategory.GAME_EVENTS, SoundCue.PHASE_SHIFT_WARNING.audioCategory())
+
+        // 2. Engine emits PHASE_SHIFT_ACTIVATE on player pickup, not on bot pickup, and emits spaced warning pulses in final second
+        val engine = ArenaEngine()
+        engine.startNewGame(SnakeSkins.CYBER_CYAN, currentBestScore = 0, spawnBots = false)
+        val player = engine.playerSnake!!
+        val cues = mutableListOf<SoundCue>()
+
+        val bot = SnakeEntity(
+            id = "phase_audio_bot",
+            displayName = "BOT-PA",
+            isPlayer = false,
+            skin = SnakeSkins.TOXIC_LIME,
+            headX = 2000f,
+            headY = 2000f,
+            angleRadians = 0f,
+            currentSpeed = ArenaConfig.BASE_SPEED,
+            targetLength = 18f,
+            score = 0,
+            foodEatenCount = 0,
+            spawnProtectionSec = 0f,
+            segments = MutableList(18) { idx -> Vec2(2000f - idx * ArenaConfig.SEGMENT_SPACING, 2000f) },
+        )
+        engine.registerSnake(
+            bot,
+            object : SnakeController {
+                override fun sampleInput(
+                    snake: SnakeEntity,
+                    world: com.example.game.engine.ArenaWorldView,
+                    dtSeconds: Float,
+                ): ControlInput = ControlInput(1f, 0f, false)
+            },
+        )
+        engine.spawnBoosterPickup(ArenaBoosterType.PHASE_SHIFT, bot.headX + 6f, bot.headY)
+        engine.step(0.03f)
+        engine.drainSoundCues(cues)
+        assertFalse("Bot PHASE_SHIFT pickup must not emit player activate cue", SoundCue.PHASE_SHIFT_ACTIVATE in cues)
+        assertFalse("Bot PHASE_SHIFT must not emit warning cue", SoundCue.PHASE_SHIFT_WARNING in cues)
+        cues.clear()
+
+        // Player collects PHASE_SHIFT -> emits PHASE_SHIFT_ACTIVATE (distinct from BOOSTER_COLLECT)
+        engine.spawnBoosterPickup(ArenaBoosterType.PHASE_SHIFT, player.headX, player.headY - 6f)
+        engine.step(0.03f)
+        engine.drainSoundCues(cues)
+        assertTrue(SoundCue.PHASE_SHIFT_ACTIVATE in cues)
+        assertFalse(SoundCue.BOOSTER_COLLECT in cues)
+        assertFalse("Should not emit warning immediately at ~3.97s remaining", SoundCue.PHASE_SHIFT_WARNING in cues)
+        cues.clear()
+
+        // Advance safely while > 1.0s remaining -> still no warning cue
+        repeat(40) { engine.step(0.05f) } // ~2.0s elapsed (~1.97s remaining)
+        engine.drainSoundCues(cues)
+        assertFalse("Should remain silent before final warning second", SoundCue.PHASE_SHIFT_WARNING in cues)
+        cues.clear()
+
+        // Enter final 1.0s warning window and advance until Phase Shift expires -> emits >= 3 spaced pulses
+        repeat(42) { engine.step(0.05f) } // 2.1s elapsed (crosses entire final 1.0s down to 0s)
+        engine.drainSoundCues(cues)
+        val warningCount = cues.count { it == SoundCue.PHASE_SHIFT_WARNING }
+        assertTrue("Expected >= 3 spaced warning pulses in final second (got $warningCount)", warningCount >= 3)
+        cues.clear()
+
+        // Once solidified, no further PHASE_SHIFT_WARNING cues emit
+        assertFalse(player.isPhaseIntangible)
+        repeat(10) { engine.step(0.05f) }
+        engine.drainSoundCues(cues)
+        assertFalse("Warning pulses must stop once Phase Shift ends", SoundCue.PHASE_SHIFT_WARNING in cues)
+
+        // 3. ViewModel ducks music on PHASE_SHIFT_ACTIVATE, does NOT duck on PHASE_SHIFT_WARNING, and honors GAME_EVENTS volume
+        val played = mutableListOf<SoundCue>()
+        val ducks = mutableListOf<Long>()
+        val viewModel = GameViewModel(
+            persistenceManager = null,
+            soundPlayer = SoundPlayer { cue -> played.add(cue) },
+            musicController = object : BackgroundMusicController {
+                override fun setMusicEnabled(enabled: Boolean) = Unit
+                override fun selectTrack(track: MusicTrack) = Unit
+                override fun setScene(scene: AudioScene) = Unit
+                override fun triggerDuck(durationMs: Long) {
+                    ducks.add(durationMs)
+                }
+            },
+        )
+        viewModel.startGame(BotDifficulty.EASY)
+        val vmPlayer = viewModel.engine.playerSnake!!
+        viewModel.engine.spawnBoosterPickup(ArenaBoosterType.PHASE_SHIFT, vmPlayer.headX, vmPlayer.headY - 6f)
+        played.clear()
+        ducks.clear()
+
+        viewModel.stepSimulation(0.03f)
+        assertTrue(SoundCue.PHASE_SHIFT_ACTIVATE in played)
+        assertTrue("PHASE_SHIFT_ACTIVATE should duck music cleanly", 420L in ducks)
+
+        // Move into final warning window -> emits PHASE_SHIFT_WARNING without ducking music
+        vmPlayer.phaseShiftRemainingSec = 0.6f
+        played.clear()
+        ducks.clear()
+        viewModel.stepSimulation(0.03f)
+        assertTrue(SoundCue.PHASE_SHIFT_WARNING in played)
+        assertTrue("PHASE_SHIFT_WARNING must NOT duck background music", ducks.isEmpty())
+
+        // Zeroing GAME_EVENTS volume suppresses both Phase Shift cues
+        viewModel.setAudioCategoryVolume(AudioCategory.GAME_EVENTS, 0f)
+        vmPlayer.phaseShiftRemainingSec = 0.25f
+        played.clear()
+        repeat(8) { viewModel.stepSimulation(0.05f) }
+        assertFalse(SoundCue.PHASE_SHIFT_WARNING in played)
+    }
 }
-
-
 

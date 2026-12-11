@@ -211,7 +211,17 @@ data class SnakeEntity(
     var isBoosting: Boolean = false,
     var boostDropAccumulatorSec: Float = 0f,
     var isMagnetBoosterActive: Boolean = false,
+    var isScore2xBoosterActive: Boolean = false,
     var isFreeTurboActive: Boolean = false,
+    var isPhaseShiftActive: Boolean = false,
+    var magnetRemainingSec: Float = 0f,
+    var score2xRemainingSec: Float = 0f,
+    var freeTurboRemainingSec: Float = 0f,
+    var phaseShiftRemainingSec: Float = 0f,
+    var phaseExitGraceSec: Float = 0f,
+    var phaseGraceElapsedSec: Float = 0f,
+    var phaseShiftJustExpired: Boolean = false,
+    var phaseGraceJustExhausted: Boolean = false,
     var spawnProtectionSec: Float = 0f,
     var isLeader: Boolean = false,
     var isAlive: Boolean = true,
@@ -222,7 +232,117 @@ data class SnakeEntity(
     var bodyRadius: Float = ArenaConfig.BASE_BODY_RADIUS,
     val segments: MutableList<Vec2> = mutableListOf(),
     val pathHistory: PathRingBuffer = PathRingBuffer(),
-)
+) {
+    val isPhaseIntangible: Boolean
+        get() = isPhaseShiftActive || phaseShiftRemainingSec > 0f || phaseExitGraceSec > 0f
+
+    fun activateBooster(type: ArenaBoosterType) {
+        when (type) {
+            ArenaBoosterType.MAGNET -> {
+                magnetRemainingSec = type.durationSec
+                isMagnetBoosterActive = true
+            }
+            ArenaBoosterType.SCORE_2X -> {
+                score2xRemainingSec = type.durationSec
+                isScore2xBoosterActive = true
+            }
+            ArenaBoosterType.FREE_TURBO -> {
+                freeTurboRemainingSec = type.durationSec
+                isFreeTurboActive = true
+            }
+            ArenaBoosterType.PHASE_SHIFT -> {
+                phaseShiftRemainingSec = type.durationSec
+                isPhaseShiftActive = true
+                phaseExitGraceSec = 0f
+                phaseGraceElapsedSec = 0f
+                phaseShiftJustExpired = false
+                phaseGraceJustExhausted = false
+            }
+        }
+    }
+
+    fun startPhaseExitGrace(graceSeconds: Float = ArenaConfig.PHASE_SHIFT_EXIT_GRACE_SEC) {
+        phaseExitGraceSec = graceSeconds.coerceAtLeast(0f)
+        phaseGraceElapsedSec = 0f
+        phaseShiftJustExpired = false
+        phaseGraceJustExhausted = false
+    }
+
+    fun extendPhaseExitGrace(extraSeconds: Float) {
+        if (extraSeconds <= 0f) return
+        phaseExitGraceSec = extraSeconds
+        phaseGraceJustExhausted = false
+    }
+
+    fun clearPhaseExitGrace() {
+        phaseExitGraceSec = 0f
+        phaseGraceElapsedSec = 0f
+        phaseShiftJustExpired = false
+        phaseGraceJustExhausted = false
+    }
+
+    fun tickBoosters(dtSeconds: Float) {
+        if (magnetRemainingSec > 0f) {
+            magnetRemainingSec = (magnetRemainingSec - dtSeconds).coerceAtLeast(0f)
+        }
+        isMagnetBoosterActive = magnetRemainingSec > 0f
+
+        if (score2xRemainingSec > 0f) {
+            score2xRemainingSec = (score2xRemainingSec - dtSeconds).coerceAtLeast(0f)
+        }
+        isScore2xBoosterActive = score2xRemainingSec > 0f
+
+        if (freeTurboRemainingSec > 0f) {
+            freeTurboRemainingSec = (freeTurboRemainingSec - dtSeconds).coerceAtLeast(0f)
+        }
+        isFreeTurboActive = freeTurboRemainingSec > 0f
+
+        phaseShiftJustExpired = false
+        phaseGraceJustExhausted = false
+        if (phaseShiftRemainingSec > 0f) {
+            phaseShiftRemainingSec = (phaseShiftRemainingSec - dtSeconds).coerceAtLeast(0f)
+            isPhaseShiftActive = phaseShiftRemainingSec > 0f
+            if (phaseShiftRemainingSec == 0f) {
+                phaseShiftJustExpired = true
+            }
+        } else if (isPhaseShiftActive) {
+            isPhaseShiftActive = false
+            phaseShiftJustExpired = true
+        }
+
+        if (phaseExitGraceSec > 0f) {
+            phaseGraceElapsedSec += dtSeconds
+            phaseExitGraceSec = (phaseExitGraceSec - dtSeconds).coerceAtLeast(0f)
+            if (phaseExitGraceSec == 0f) {
+                phaseGraceJustExhausted = true
+            }
+        }
+    }
+
+    fun clearBoosters() {
+        magnetRemainingSec = 0f
+        score2xRemainingSec = 0f
+        freeTurboRemainingSec = 0f
+        phaseShiftRemainingSec = 0f
+        phaseExitGraceSec = 0f
+        phaseGraceElapsedSec = 0f
+        phaseShiftJustExpired = false
+        phaseGraceJustExhausted = false
+        isMagnetBoosterActive = false
+        isScore2xBoosterActive = false
+        isFreeTurboActive = false
+        isPhaseShiftActive = false
+    }
+
+    fun remainingBoosterSeconds(type: ArenaBoosterType): Float = when (type) {
+        ArenaBoosterType.MAGNET -> magnetRemainingSec
+        ArenaBoosterType.SCORE_2X -> score2xRemainingSec
+        ArenaBoosterType.FREE_TURBO -> freeTurboRemainingSec
+        ArenaBoosterType.PHASE_SHIFT -> phaseShiftRemainingSec
+    }
+
+    fun hasBooster(type: ArenaBoosterType): Boolean = remainingBoosterSeconds(type) > 0f
+}
 
 enum class ArenaBoosterType(
     val durationSec: Float,
@@ -243,6 +363,11 @@ enum class ArenaBoosterType(
         durationSec = ArenaConfig.FREE_TURBO_DURATION_SEC,
         accentColor = Color(0xFFFF4DA6),
         glowHighlightColor = Color(0xFFFFB3DB),
+    ),
+    PHASE_SHIFT(
+        durationSec = ArenaConfig.PHASE_SHIFT_DURATION_SEC,
+        accentColor = Color(0xFF7B61FF),
+        glowHighlightColor = Color(0xFFD4C4FF),
     ),
 }
 

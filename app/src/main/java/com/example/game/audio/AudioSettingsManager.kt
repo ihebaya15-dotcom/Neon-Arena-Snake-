@@ -91,6 +91,8 @@ fun SoundCue.audioCategory(): AudioCategory = when (this) {
     SoundCue.ELIMINATION,
     SoundCue.GAME_OVER,
     SoundCue.WALL_PROXIMITY,
+    SoundCue.PHASE_SHIFT_ACTIVATE,
+    SoundCue.PHASE_SHIFT_WARNING,
     -> AudioCategory.GAME_EVENTS
 }
 

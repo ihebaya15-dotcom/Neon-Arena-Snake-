@@ -21,6 +21,7 @@
     <string name="booster_magnet_label">مغناطيس</string>
     <string name="booster_score_2x_label">نقاط ×2</string>
     <string name="booster_free_turbo_label">تسارع مجاني</string>
+    <string name="booster_phase_shift_label">عبور شبحي</string>
     <string name="booster_timer_seconds">%1$dث</string>
     <string name="game_over_title">انتهت الجولة</string>
     <string name="game_over_reason_wall">اصطدام بحدود الساحة</string>

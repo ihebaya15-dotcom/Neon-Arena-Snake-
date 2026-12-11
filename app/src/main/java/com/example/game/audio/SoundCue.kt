@@ -17,6 +17,8 @@ enum class SoundCue {
     STORE_PURCHASE,
     CHALLENGE_CLAIM,
     WALL_PROXIMITY,
+    PHASE_SHIFT_ACTIVATE,
+    PHASE_SHIFT_WARNING,
 }
 
 fun interface SoundPlayer {

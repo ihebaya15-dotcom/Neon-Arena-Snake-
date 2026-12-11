@@ -70,6 +70,8 @@ class SoundManager(
     private var preparingTrack: MusicTrack? = null
     private var foodStreakStep: Int = 0
     private var lastFoodElapsedMs: Long = 0L
+    private var phaseWarningStep: Int = 0
+    private var lastPhaseWarningElapsedMs: Long = 0L
 
     @Volatile
     var isMuted: Boolean = initialMuted
@@ -121,6 +123,8 @@ class SoundManager(
         soundIds[SoundCue.STORE_PURCHASE] = soundPool.load(appContext, R.raw.sfx_store_purchase, 1)
         soundIds[SoundCue.CHALLENGE_CLAIM] = soundPool.load(appContext, R.raw.sfx_challenge_claim, 1)
         soundIds[SoundCue.WALL_PROXIMITY] = soundPool.load(appContext, R.raw.sfx_wall_proximity, 1)
+        soundIds[SoundCue.PHASE_SHIFT_ACTIVATE] = soundPool.load(appContext, R.raw.sfx_phase_shift_activate, 1)
+        soundIds[SoundCue.PHASE_SHIFT_WARNING] = soundPool.load(appContext, R.raw.sfx_phase_shift_warning, 1)
 
         if (isMusicEnabled) {
             syncMusicPlayback()
@@ -535,6 +539,8 @@ class SoundManager(
         SoundCue.UI_TAP -> 45L
         SoundCue.BOOST_BLOCKED -> 350L
         SoundCue.WALL_PROXIMITY -> 420L
+        SoundCue.PHASE_SHIFT_ACTIVATE -> 120L
+        SoundCue.PHASE_SHIFT_WARNING -> 180L
         else -> 0L
     }
 
@@ -553,6 +559,15 @@ class SoundManager(
             0.98f + step * 0.04f
         }
         SoundCue.UI_TAP -> 0.98f + ((nowMs % 5L) * 0.01f)
+        SoundCue.PHASE_SHIFT_WARNING -> {
+            if (nowMs - lastPhaseWarningElapsedMs > 900L) {
+                phaseWarningStep = 0
+            } else {
+                phaseWarningStep = (phaseWarningStep + 1).coerceAtMost(4)
+            }
+            lastPhaseWarningElapsedMs = nowMs
+            0.96f + phaseWarningStep * 0.075f
+        }
         else -> 1.0f
     }
 
@@ -568,6 +583,8 @@ class SoundManager(
         SoundCue.STORE_PURCHASE -> 0.80f
         SoundCue.CHALLENGE_CLAIM -> 0.84f
         SoundCue.WALL_PROXIMITY -> 0.36f
+        SoundCue.PHASE_SHIFT_ACTIVATE -> 0.84f
+        SoundCue.PHASE_SHIFT_WARNING -> 0.56f
     }
 
     private fun priorityForCue(cue: SoundCue): Int = when (cue) {
@@ -575,10 +592,12 @@ class SoundManager(
         SoundCue.ELIMINATION,
         SoundCue.CHALLENGE_CLAIM,
         SoundCue.STORE_PURCHASE,
+        SoundCue.PHASE_SHIFT_ACTIVATE,
         -> 3
         SoundCue.BOOSTER_COLLECT,
         SoundCue.BOOST_IGNITION,
         SoundCue.BOOST_BLOCKED,
+        SoundCue.PHASE_SHIFT_WARNING,
         -> 2
         else -> 1
     }
