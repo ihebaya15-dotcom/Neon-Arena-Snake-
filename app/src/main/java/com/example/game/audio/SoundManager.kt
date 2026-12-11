@@ -559,6 +559,10 @@ class SoundManager(
             0.98f + step * 0.04f
         }
         SoundCue.UI_TAP -> 0.98f + ((nowMs % 5L) * 0.01f)
+        SoundCue.PHASE_SHIFT_ACTIVATE -> {
+            phaseWarningStep = 0
+            1.0f
+        }
         SoundCue.PHASE_SHIFT_WARNING -> {
             if (nowMs - lastPhaseWarningElapsedMs > 900L) {
                 phaseWarningStep = 0
